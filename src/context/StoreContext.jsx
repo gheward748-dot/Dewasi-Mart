@@ -1,0 +1,268 @@
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { dataService } from '../services/dataService';
+
+const StoreContext = createContext(null);
+
+export const formatINR = (amount) =>
+  new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    maximumFractionDigits: 0,
+  }).format(Number(amount) || 0);
+
+export const FREE_DELIVERY_THRESHOLD = 1999;
+export const DEMO_DELIVERY_CHARGE = 99;
+
+export function StoreProvider({ children }) {
+  const [products, setProducts] = useState([]);
+  const [orders, setOrders] = useState([]);
+  const [cart, setCart] = useState(() => dataService.loadCart());
+  const [customerProfile, setCustomerProfile] = useState(() => dataService.loadCustomerProfile());
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [toast, setToast] = useState('');
+
+  const [route, setRoute] = useState(() =>
+    window.location.hash === '#/admin' ? 'admin' : 'home'
+  );
+  const [selectedProductId, setSelectedProductId] = useState(null);
+  const [selectedCategory, setSelectedCategory] = useState('All');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [cartOpen, setCartOpen] = useState(false);
+  const [lastOrder, setLastOrder] = useState(null);
+
+  const showToast = (message) => {
+    setToast(message);
+  };
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(''), 2600);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      if (window.location.hash === '#/admin') {
+        setRoute('admin');
+      } else if (route === 'admin') {
+        setRoute('home');
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [route]);
+
+  const loadInitialData = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const [loadedProducts, loadedOrders] = await Promise.all([
+        dataService.getProducts(),
+        dataService.getOrders(),
+      ]);
+      setProducts(loadedProducts);
+      setOrders(loadedOrders);
+    } catch (err) {
+      setError(err.message || 'Unable to load store inventory. Please retry.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadInitialData();
+  }, []);
+
+  useEffect(() => {
+    dataService.saveCart(cart);
+  }, [cart]);
+
+  const navigate = (nextRoute, options = {}) => {
+    if (options.category !== undefined) setSelectedCategory(options.category);
+    if (options.productId !== undefined) setSelectedProductId(options.productId);
+    if (options.search !== undefined) setSearchQuery(options.search);
+    if (nextRoute === 'admin') {
+      window.location.hash = '#/admin';
+    } else if (window.location.hash === '#/admin') {
+      window.location.hash = '';
+    }
+    setRoute(nextRoute);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const cartItemsDetailed = useMemo(() => {
+    return cart
+      .map((item) => {
+        const product = products.find((p) => p.id === item.productId);
+        if (!product) return null;
+        return {
+          ...item,
+          product,
+          lineTotal: product.price * item.quantity,
+        };
+      })
+      .filter(Boolean);
+  }, [cart, products]);
+
+  const cartCount = useMemo(
+    () => cartItemsDetailed.reduce((sum, item) => sum + item.quantity, 0),
+    [cartItemsDetailed]
+  );
+
+  const cartSubtotal = useMemo(
+    () => cartItemsDetailed.reduce((sum, item) => sum + item.lineTotal, 0),
+    [cartItemsDetailed]
+  );
+
+  const deliveryFee =
+    cartSubtotal === 0 || cartSubtotal >= FREE_DELIVERY_THRESHOLD ? 0 : DEMO_DELIVERY_CHARGE;
+
+  const cartTotal = cartSubtotal + deliveryFee;
+
+  const addToCart = (productId, qty = 1) => {
+    const product = products.find((p) => p.id === productId);
+    if (!product) return;
+    if (product.stock <= 0) {
+      showToast('This item is currently out of stock.');
+      return;
+    }
+
+    setCart((prev) => {
+      const existing = prev.find((i) => i.productId === productId);
+      if (existing) {
+        const nextQty = Math.min(product.stock, existing.quantity + qty);
+        if (nextQty === existing.quantity) {
+          showToast(`Maximum available stock (${product.stock}) reached.`);
+          return prev;
+        }
+        showToast(`Updated quantity for ${product.name}`);
+        return prev.map((i) => (i.productId === productId ? { ...i, quantity: nextQty } : i));
+      }
+      showToast(`Added ${product.name} to cart`);
+      return [...prev, { productId, quantity: Math.min(product.stock, qty) }];
+    });
+  };
+
+  const updateCartQty = (productId, nextQty) => {
+    const product = products.find((p) => p.id === productId);
+    if (!product) return;
+    if (nextQty <= 0) {
+      removeFromCart(productId);
+      return;
+    }
+    const clamped = Math.min(product.stock, nextQty);
+    if (nextQty > product.stock) {
+      showToast(`Only ${product.stock} unit(s) available in stock.`);
+    }
+    setCart((prev) =>
+      prev.map((i) => (i.productId === productId ? { ...i, quantity: clamped } : i))
+    );
+  };
+
+  const removeFromCart = (productId) => {
+    setCart((prev) => prev.filter((i) => i.productId !== productId));
+    showToast('Removed item from cart');
+  };
+
+  const clearCart = () => setCart([]);
+
+  const placeOrder = async ({ customer, paymentMethod }) => {
+    const items = cartItemsDetailed.map((item) => ({
+      productId: item.product.id,
+      name: item.product.name,
+      unit: item.product.unit,
+      price: item.product.price,
+      quantity: item.quantity,
+    }));
+
+    const payload = {
+      customer,
+      items,
+      subtotal: cartSubtotal,
+      deliveryFee,
+      total: cartTotal,
+      paymentMethod,
+      status: paymentMethod === 'WhatsApp Order' ? 'WhatsApp Pending' : 'Pending Confirmation',
+    };
+
+    const { newOrder, updatedOrders, updatedProducts } = await dataService.createOrder(payload);
+    dataService.saveCustomerProfile(customer);
+    setCustomerProfile(customer);
+    setOrders(updatedOrders);
+    setProducts(updatedProducts);
+    setLastOrder(newOrder);
+    clearCart();
+    return newOrder;
+  };
+
+  const saveProductAdmin = async (product) => {
+    const updated = await dataService.saveProduct(product);
+    setProducts(updated);
+    showToast('Product saved successfully');
+  };
+
+  const deleteProductAdmin = async (productId) => {
+    const updated = await dataService.deleteProduct(productId);
+    setProducts(updated);
+    setCart((prev) => prev.filter((i) => i.productId !== productId));
+    showToast('Product deleted');
+  };
+
+  const updateOrderStatusAdmin = async (orderId, status) => {
+    const updated = await dataService.updateOrderStatus(orderId, status);
+    setOrders(updated);
+    showToast(`Order ${orderId} marked as ${status}`);
+  };
+
+  const resetCatalogAdmin = async () => {
+    const fresh = await dataService.resetDemoCatalog();
+    setProducts(fresh);
+    showToast('Default catalog restored');
+  };
+
+  const value = {
+    products,
+    orders,
+    cart,
+    cartItemsDetailed,
+    cartCount,
+    cartSubtotal,
+    deliveryFee,
+    cartTotal,
+    customerProfile,
+    loading,
+    error,
+    toast,
+    route,
+    selectedProductId,
+    selectedCategory,
+    searchQuery,
+    cartOpen,
+    lastOrder,
+    setCartOpen,
+    setSearchQuery,
+    setSelectedCategory,
+    navigate,
+    loadInitialData,
+    addToCart,
+    updateCartQty,
+    removeFromCart,
+    clearCart,
+    placeOrder,
+    saveProductAdmin,
+    deleteProductAdmin,
+    updateOrderStatusAdmin,
+    resetCatalogAdmin,
+    showToast,
+  };
+
+  return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
+}
+
+export function useStore() {
+  const ctx = useContext(StoreContext);
+  if (!ctx) throw new Error('useStore must be used inside StoreProvider');
+  return ctx;
+}

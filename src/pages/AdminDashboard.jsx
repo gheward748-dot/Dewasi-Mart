@@ -1,0 +1,705 @@
+import React, { useMemo, useState } from 'react';
+import { CATEGORIES } from '../data/demoData';
+import { formatINR, useStore } from '../context/StoreContext';
+
+const ADMIN_PASSCODE = 'DEWASI-ADMIN-2026';
+const SESSION_KEY = 'dewasi_mart_admin_auth';
+
+const EMPTY_FORM = {
+  id: '',
+  sku: '',
+  name: '',
+  category: CATEGORIES[0].name,
+  unit: '',
+  price: '',
+  mrp: '',
+  stock: '',
+  badge: '',
+  imageUrl: '',
+  featured: false,
+  bestseller: false,
+  description: '',
+};
+
+function compressImageToDataUrl(file, maxSize = 600, quality = 0.8) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read the selected image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Selected file is not a valid image.'));
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxSize || height > maxSize) {
+          if (width > height) {
+            height = Math.round((height * maxSize) / width);
+            width = maxSize;
+          } else {
+            width = Math.round((width * maxSize) / height);
+            height = maxSize;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export default function AdminDashboard() {
+  const {
+    products,
+    orders,
+    saveProductAdmin,
+    deleteProductAdmin,
+    updateOrderStatusAdmin,
+    resetCatalogAdmin,
+    navigate,
+  } = useStore();
+
+  const [authed, setAuthed] = useState(() => sessionStorage.getItem(SESSION_KEY) === '1');
+  const [passcode, setPasscode] = useState('');
+  const [authError, setAuthError] = useState('');
+
+  const [activeTab, setActiveTab] = useState('products');
+  const [editingForm, setEditingForm] = useState(null);
+  const [formError, setFormError] = useState('');
+  const [uploadingImg, setUploadingImg] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const metrics = useMemo(() => {
+    const lowStock = products.filter((p) => p.stock > 0 && p.stock <= 10).length;
+    const outOfStock = products.filter((p) => p.stock <= 0).length;
+    const revenue = orders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
+    return {
+      totalProducts: products.length,
+      lowStock,
+      outOfStock,
+      totalOrders: orders.length,
+      revenue,
+    };
+  }, [products, orders]);
+
+  const handleLogin = (e) => {
+    e.preventDefault();
+    if (passcode.trim() === ADMIN_PASSCODE) {
+      sessionStorage.setItem(SESSION_KEY, '1');
+      setAuthed(true);
+      setAuthError('');
+    } else {
+      setAuthError('Invalid admin passcode.');
+    }
+  };
+
+  const handleLogout = () => {
+    sessionStorage.removeItem(SESSION_KEY);
+    setAuthed(false);
+    navigate('home');
+  };
+
+  const handleOpenNew = () => {
+    setFormError('');
+    setEditingForm({
+      ...EMPTY_FORM,
+      id: `dm-${Date.now()}`,
+      sku: `DM-${Math.floor(100 + Math.random() * 900)}`,
+    });
+  };
+
+  const handleOpenEdit = (product) => {
+    setFormError('');
+    setEditingForm({
+      ...EMPTY_FORM,
+      ...product,
+      imageUrl: product.imageUrl || '',
+      price: String(product.price),
+      mrp: String(product.mrp),
+      stock: String(product.stock),
+    });
+  };
+
+  const handleImageUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setFormError('');
+    if (!file.type.startsWith('image/')) {
+      setFormError('Please select a valid image file (JPG, PNG, or WEBP).');
+      return;
+    }
+
+    setUploadingImg(true);
+    try {
+      const dataUrl = await compressImageToDataUrl(file);
+      setEditingForm((prev) => ({ ...prev, imageUrl: dataUrl }));
+    } catch (err) {
+      setFormError(err.message || 'Could not process image.');
+    } finally {
+      setUploadingImg(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleSaveProduct = async (e) => {
+    e.preventDefault();
+    setFormError('');
+    if (!editingForm.name.trim() || !editingForm.unit.trim()) {
+      setFormError('Product name and unit/pack size are required.');
+      return;
+    }
+    const priceNum = Number(editingForm.price);
+    const mrpNum = Number(editingForm.mrp) || priceNum;
+    const stockNum = Number(editingForm.stock);
+
+    if (Number.isNaN(priceNum) || priceNum <= 0) {
+      setFormError('Enter a valid positive INR price.');
+      return;
+    }
+    if (Number.isNaN(stockNum) || stockNum < 0) {
+      setFormError('Stock quantity cannot be negative.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await saveProductAdmin({
+        ...editingForm,
+        name: editingForm.name.trim(),
+        unit: editingForm.unit.trim(),
+        imageUrl: editingForm.imageUrl.trim(),
+        price: priceNum,
+        mrp: Math.max(priceNum, mrpNum),
+        stock: stockNum,
+        description: editingForm.description.trim() || 'Retail supply item at Dewasi Mart.',
+        specs: editingForm.specs || {},
+      });
+      setEditingForm(null);
+    } catch (err) {
+      setFormError(err.message || 'Could not save product.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleQuickStockChange = async (product, delta) => {
+    const nextStock = Math.max(0, Number(product.stock) + delta);
+    await saveProductAdmin({ ...product, stock: nextStock });
+  };
+
+  if (!authed) {
+    return (
+      <div className="admin-shell" style={{ display: 'grid', placeItems: 'center', padding: '24px' }}>
+        <div className="card-box" style={{ width: '100%', maxWidth: '420px' }}>
+          <h1 style={{ fontSize: '1.35rem', marginBottom: '6px' }}>
+            DEWASI MART &mdash; Store Admin
+          </h1>
+          <p style={{ fontSize: '0.86rem', color: 'var(--text-muted)', marginBottom: '18px' }}>
+            Restricted management portal for products, inventory, and orders.
+          </p>
+
+          {authError && (
+            <div className="alert alert-error" style={{ marginBottom: '14px' }}>
+              {authError}
+            </div>
+          )}
+
+          <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div className="form-field">
+              <label htmlFor="admin-pass">Admin Passcode</label>
+              <input
+                id="admin-pass"
+                type="password"
+                className="input-control"
+                placeholder="Enter admin passcode"
+                value={passcode}
+                onChange={(e) => setPasscode(e.target.value)}
+              />
+            </div>
+            <button type="submit" className="btn btn-primary btn-full">
+              Sign In to Admin Dashboard
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-full"
+              onClick={() => navigate('home')}
+            >
+              Return to Public Storefront
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="admin-shell">
+      <header className="admin-topbar">
+        <div
+          className="container"
+          style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}
+        >
+          <div>
+            <strong style={{ fontSize: '1.1rem' }}>DEWASI MART &mdash; Admin Console</strong>
+            <div style={{ fontSize: '0.78rem', color: '#aeb9b3' }}>
+              Product, Inventory &amp; Order Management
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => navigate('home')}
+            >
+              View Storefront
+            </button>
+            <button type="button" className="btn btn-danger btn-sm" onClick={handleLogout}>
+              Lock Admin
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="container" style={{ paddingBottom: '48px' }}>
+        <div className="admin-stats">
+          <div className="stat-card">
+            <span>Total Catalog Items</span>
+            <strong>{metrics.totalProducts}</strong>
+          </div>
+          <div className="stat-card">
+            <span>Low / Out of Stock</span>
+            <strong>
+              {metrics.lowStock} / {metrics.outOfStock}
+            </strong>
+          </div>
+          <div className="stat-card">
+            <span>Total Orders</span>
+            <strong>{metrics.totalOrders}</strong>
+          </div>
+          <div className="stat-card">
+            <span>Total Order Value</span>
+            <strong>{formatINR(metrics.revenue)}</strong>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '12px', marginBottom: '18px' }}>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${activeTab === 'products' ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setActiveTab('products')}
+            >
+              Product Management
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${activeTab === 'inventory' ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setActiveTab('inventory')}
+            >
+              Inventory Control
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${activeTab === 'orders' ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setActiveTab('orders')}
+            >
+              Order Management ({orders.length})
+            </button>
+          </div>
+
+          {activeTab === 'products' && (
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={resetCatalogAdmin}>
+                Restore Default Catalog
+              </button>
+              <button type="button" className="btn btn-primary btn-sm" onClick={handleOpenNew}>
+                + Add New Product
+              </button>
+            </div>
+          )}
+        </div>
+
+        {editingForm && (
+          <div className="card-box" style={{ marginBottom: '22px', borderColor: 'var(--green)' }}>
+            <h2 style={{ fontSize: '1.1rem', marginBottom: '14px' }}>
+              {products.some((p) => p.id === editingForm.id) ? 'Edit Product' : 'Add New Product'}
+            </h2>
+            {formError && (
+              <div className="alert alert-error" style={{ marginBottom: '12px' }}>
+                {formError}
+              </div>
+            )}
+            <form onSubmit={handleSaveProduct}>
+              <div className="form-grid">
+                <div className="form-field">
+                  <label>Product Name *</label>
+                  <input
+                    className="input-control"
+                    value={editingForm.name}
+                    onChange={(e) => setEditingForm({ ...editingForm, name: e.target.value })}
+                  />
+                </div>
+                <div className="form-field">
+                  <label>SKU</label>
+                  <input
+                    className="input-control"
+                    value={editingForm.sku}
+                    onChange={(e) => setEditingForm({ ...editingForm, sku: e.target.value })}
+                  />
+                </div>
+                <div className="form-field">
+                  <label>Category</label>
+                  <select
+                    className="select-control"
+                    value={editingForm.category}
+                    onChange={(e) => setEditingForm({ ...editingForm, category: e.target.value })}
+                  >
+                    {CATEGORIES.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="form-field">
+                  <label>Pack / Unit *</label>
+                  <input
+                    className="input-control"
+                    placeholder="e.g., 10 Litre Bucket, 1 Piece"
+                    value={editingForm.unit}
+                    onChange={(e) => setEditingForm({ ...editingForm, unit: e.target.value })}
+                  />
+                </div>
+                <div className="form-field">
+                  <label>Selling Price (INR) *</label>
+                  <input
+                    type="number"
+                    className="input-control"
+                    value={editingForm.price}
+                    onChange={(e) => setEditingForm({ ...editingForm, price: e.target.value })}
+                  />
+                </div>
+                <div className="form-field">
+                  <label>MRP (INR)</label>
+                  <input
+                    type="number"
+                    className="input-control"
+                    value={editingForm.mrp}
+                    onChange={(e) => setEditingForm({ ...editingForm, mrp: e.target.value })}
+                  />
+                </div>
+                <div className="form-field">
+                  <label>Stock Quantity *</label>
+                  <input
+                    type="number"
+                    className="input-control"
+                    value={editingForm.stock}
+                    onChange={(e) => setEditingForm({ ...editingForm, stock: e.target.value })}
+                  />
+                </div>
+                <div className="form-field">
+                  <label>Badge Label (optional)</label>
+                  <input
+                    className="input-control"
+                    placeholder="e.g., Best Seller, ISI Grade"
+                    value={editingForm.badge}
+                    onChange={(e) => setEditingForm({ ...editingForm, badge: e.target.value })}
+                  />
+                </div>
+
+                <div className="form-field full">
+                  <label>Product Photo (Upload from Computer or Paste Image URL)</label>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: '14px',
+                      alignItems: 'center',
+                      padding: '12px',
+                      border: '1px dashed var(--border-strong)',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--surface)',
+                    }}
+                  >
+                    <div>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleImageUpload}
+                        disabled={uploadingImg}
+                        style={{ fontSize: '0.84rem' }}
+                      />
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                        {uploadingImg
+                          ? 'Optimizing image...'
+                          : 'Choose JPG, PNG, or WEBP from your device.'}
+                      </div>
+                    </div>
+
+                    {editingForm.imageUrl && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginLeft: 'auto' }}>
+                        <img
+                          src={editingForm.imageUrl}
+                          alt="Preview"
+                          style={{
+                            width: '64px',
+                            height: '64px',
+                            objectFit: 'contain',
+                            borderRadius: '8px',
+                            border: '1px solid var(--border)',
+                            background: '#ffffff',
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          onClick={() => setEditingForm({ ...editingForm, imageUrl: '' })}
+                        >
+                          Remove Photo
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <input
+                    className="input-control"
+                    style={{ marginTop: '8px' }}
+                    placeholder="Optional: or paste image URL / path (e.g. /images/paint.jpg)"
+                    value={
+                      editingForm.imageUrl.startsWith('data:') ? '' : editingForm.imageUrl
+                    }
+                    onChange={(e) => setEditingForm({ ...editingForm, imageUrl: e.target.value })}
+                  />
+                </div>
+
+                <div className="form-field full">
+                  <label>Description</label>
+                  <textarea
+                    rows={3}
+                    className="input-control"
+                    value={editingForm.description}
+                    onChange={(e) => setEditingForm({ ...editingForm, description: e.target.value })}
+                  />
+                </div>
+                <div className="form-field full" style={{ flexDirection: 'row', gap: '20px' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <input
+                      type="checkbox"
+                      checked={editingForm.featured}
+                      onChange={(e) =>
+                        setEditingForm({ ...editingForm, featured: e.target.checked })
+                      }
+                    />
+                    Featured on Homepage
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <input
+                      type="checkbox"
+                      checked={editingForm.bestseller}
+                      onChange={(e) =>
+                        setEditingForm({ ...editingForm, bestseller: e.target.checked })
+                      }
+                    />
+                    Mark as Best Seller
+                  </label>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: '10px', marginTop: '16px' }}>
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-sm"
+                  disabled={saving || uploadingImg}
+                >
+                  {saving ? 'Saving...' : 'Save Product'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setEditingForm(null)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {activeTab === 'products' && (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>SKU</th>
+                  <th>Product</th>
+                  <th>Category</th>
+                  <th>Price</th>
+                  <th>Stock</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {products.map((p) => (
+                  <tr key={p.id}>
+                    <td>{p.sku}</td>
+                    <td>
+                      <strong>{p.name}</strong>
+                      <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>{p.unit}</div>
+                    </td>
+                    <td>{p.category}</td>
+                    <td>
+                      <strong>{formatINR(p.price)}</strong>
+                    </td>
+                    <td>{p.stock}</td>
+                    <td>
+                      <div style={{ display: 'flex', gap: '6px' }}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => handleOpenEdit(p)}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          onClick={() => deleteProductAdmin(p.id)}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {activeTab === 'inventory' && (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Product</th>
+                  <th>Category</th>
+                  <th>Status</th>
+                  <th>Stock Level</th>
+                  <th>Quick Adjust</th>
+                </tr>
+              </thead>
+              <tbody>
+                {products.map((p) => {
+                  const statusClass =
+                    p.stock <= 0 ? 'status-out' : p.stock <= 10 ? 'status-low' : 'status-ok';
+                  const statusLabel =
+                    p.stock <= 0 ? 'Out of Stock' : p.stock <= 10 ? 'Low Stock' : 'Healthy';
+                  return (
+                    <tr key={p.id}>
+                      <td>
+                        <strong>{p.name}</strong>
+                        <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>{p.sku}</div>
+                      </td>
+                      <td>{p.category}</td>
+                      <td>
+                        <span className={`status-pill ${statusClass}`}>{statusLabel}</span>
+                      </td>
+                      <td>
+                        <strong>{p.stock}</strong> units
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: '6px' }}>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => handleQuickStockChange(p, -1)}
+                          >
+                            -1
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => handleQuickStockChange(p, 5)}
+                          >
+                            +5
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={() => handleQuickStockChange(p, 20)}
+                          >
+                            +20
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {activeTab === 'orders' && (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Order ID</th>
+                  <th>Customer &amp; Village</th>
+                  <th>Items</th>
+                  <th>Total</th>
+                  <th>Mode</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {orders.map((o) => (
+                  <tr key={o.id}>
+                    <td>
+                      <strong>{o.id}</strong>
+                      <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                        {new Date(o.createdAt).toLocaleDateString('en-IN')}
+                      </div>
+                    </td>
+                    <td>
+                      <strong>{o.customer.name}</strong>
+                      <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                        {o.customer.phone} &bull; {o.customer.village} ({o.customer.pincode})
+                      </div>
+                    </td>
+                    <td>{o.items.reduce((s, i) => s + i.quantity, 0)} item(s)</td>
+                    <td>
+                      <strong>{formatINR(o.total)}</strong>
+                    </td>
+                    <td>{o.paymentMethod}</td>
+                    <td>
+                      <select
+                        className="select-control"
+                        value={o.status}
+                        onChange={(e) => updateOrderStatusAdmin(o.id, e.target.value)}
+                      >
+                        <option value="Pending Confirmation">Pending Confirmation</option>
+                        <option value="WhatsApp Pending">WhatsApp Pending</option>
+                        <option value="Confirmed">Confirmed</option>
+                        <option value="Dispatched">Dispatched</option>
+                        <option value="Delivered">Delivered</option>
+                        <option value="Cancelled">Cancelled</option>
+                      </select>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
