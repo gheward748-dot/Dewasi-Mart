@@ -1,4 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth } from '../services/firebase';
 import { dataService } from '../services/dataService';
 
 const StoreContext = createContext(null);
@@ -15,7 +17,11 @@ export const DEMO_DELIVERY_CHARGE = 99;
 
 export function StoreProvider({ children }) {
   const [products, setProducts] = useState([]);
-  const [orders, setOrders] = useState([]);
+  const [orders, setOrders] = useState(() => dataService.loadMyOrders());
+  const [adminOrders, setAdminOrders] = useState([]);
+  const [adminUser, setAdminUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+
   const [cart, setCart] = useState(() => dataService.loadCart());
   const [customerProfile, setCustomerProfile] = useState(() => dataService.loadCustomerProfile());
 
@@ -58,21 +64,41 @@ export function StoreProvider({ children }) {
     setLoading(true);
     setError('');
     try {
-      const [loadedProducts, loadedOrders] = await Promise.all([
-        dataService.getProducts(),
-        dataService.getOrders(),
-      ]);
+      const loadedProducts = await dataService.getProducts();
       setProducts(loadedProducts);
-      setOrders(loadedOrders);
     } catch (err) {
-      setError(err.message || 'Unable to load store inventory. Please retry.');
+      console.error('Products load error:', err);
+      setError(err.message || 'Unable to load store products. Please retry.');
     } finally {
       setLoading(false);
     }
   };
 
+  const loadAdminOrders = async () => {
+    try {
+      const loaded = await dataService.getOrders();
+      setAdminOrders(loaded);
+    } catch (err) {
+      console.error('Admin orders load error:', err);
+      showToast('Could not load orders from cloud.');
+    }
+  };
+
   useEffect(() => {
     loadInitialData();
+  }, []);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setAdminUser(user);
+      setAuthLoading(false);
+      if (user) {
+        loadAdminOrders();
+      } else {
+        setAdminOrders([]);
+      }
+    });
+    return () => unsub();
   }, []);
 
   useEffect(() => {
@@ -187,44 +213,49 @@ export function StoreProvider({ children }) {
       status: paymentMethod === 'WhatsApp Order' ? 'WhatsApp Pending' : 'Pending Confirmation',
     };
 
-    const { newOrder, updatedOrders, updatedProducts } = await dataService.createOrder(payload);
+    const { newOrder } = await dataService.createOrder(payload);
     dataService.saveCustomerProfile(customer);
     setCustomerProfile(customer);
-    setOrders(updatedOrders);
-    setProducts(updatedProducts);
+    setOrders(dataService.loadMyOrders());
     setLastOrder(newOrder);
     clearCart();
+    if (adminUser) {
+      loadAdminOrders();
+    }
     return newOrder;
   };
 
   const saveProductAdmin = async (product) => {
     const updated = await dataService.saveProduct(product);
     setProducts(updated);
-    showToast('Product saved successfully');
+    showToast('Product saved to cloud');
   };
 
   const deleteProductAdmin = async (productId) => {
     const updated = await dataService.deleteProduct(productId);
     setProducts(updated);
     setCart((prev) => prev.filter((i) => i.productId !== productId));
-    showToast('Product deleted');
+    showToast('Product deleted from cloud');
   };
 
   const updateOrderStatusAdmin = async (orderId, status) => {
     const updated = await dataService.updateOrderStatus(orderId, status);
-    setOrders(updated);
+    setAdminOrders(updated);
     showToast(`Order ${orderId} marked as ${status}`);
   };
 
   const resetCatalogAdmin = async () => {
     const fresh = await dataService.resetDemoCatalog();
     setProducts(fresh);
-    showToast('Default catalog restored');
+    showToast('Default catalog uploaded to cloud');
   };
 
   const value = {
     products,
     orders,
+    adminOrders,
+    adminUser,
+    authLoading,
     cart,
     cartItemsDetailed,
     cartCount,
@@ -246,6 +277,7 @@ export function StoreProvider({ children }) {
     setSelectedCategory,
     navigate,
     loadInitialData,
+    loadAdminOrders,
     addToCart,
     updateCartQty,
     removeFromCart,
