@@ -1,9 +1,8 @@
 import React, { useMemo, useState } from 'react';
+import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import { auth } from '../services/firebase';
 import { CATEGORIES } from '../data/demoData';
 import { formatINR, useStore } from '../context/StoreContext';
-
-const ADMIN_PASSCODE = 'DEWASI-ADMIN-2026';
-const SESSION_KEY = 'dewasi_mart_admin_auth';
 
 const EMPTY_FORM = {
   id: '',
@@ -21,7 +20,7 @@ const EMPTY_FORM = {
   description: '',
 };
 
-function compressImageToDataUrl(file, maxSize = 600, quality = 0.8) {
+function compressImageToDataUrl(file, maxSize = 480, quality = 0.75) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Could not read the selected image file.'));
@@ -46,7 +45,12 @@ function compressImageToDataUrl(file, maxSize = 600, quality = 0.8) {
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', quality));
+        const result = canvas.toDataURL('image/jpeg', quality);
+        if (result.length > 700000) {
+          reject(new Error('Image is still too large. Please pick a smaller image.'));
+          return;
+        }
+        resolve(result);
       };
       img.src = reader.result;
     };
@@ -57,7 +61,10 @@ function compressImageToDataUrl(file, maxSize = 600, quality = 0.8) {
 export default function AdminDashboard() {
   const {
     products,
-    orders,
+    adminOrders,
+    adminUser,
+    authLoading,
+    loadAdminOrders,
     saveProductAdmin,
     deleteProductAdmin,
     updateOrderStatusAdmin,
@@ -65,9 +72,10 @@ export default function AdminDashboard() {
     navigate,
   } = useStore();
 
-  const [authed, setAuthed] = useState(() => sessionStorage.getItem(SESSION_KEY) === '1');
-  const [passcode, setPasscode] = useState('');
+  const [email, setEmail] = useState('dewasimart@gmail.com');
+  const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
 
   const [activeTab, setActiveTab] = useState('products');
   const [editingForm, setEditingForm] = useState(null);
@@ -78,30 +86,38 @@ export default function AdminDashboard() {
   const metrics = useMemo(() => {
     const lowStock = products.filter((p) => p.stock > 0 && p.stock <= 10).length;
     const outOfStock = products.filter((p) => p.stock <= 0).length;
-    const revenue = orders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
+    const revenue = adminOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
     return {
       totalProducts: products.length,
       lowStock,
       outOfStock,
-      totalOrders: orders.length,
+      totalOrders: adminOrders.length,
       revenue,
     };
-  }, [products, orders]);
+  }, [products, adminOrders]);
 
-  const handleLogin = (e) => {
+  const handleLogin = async (e) => {
     e.preventDefault();
-    if (passcode.trim() === ADMIN_PASSCODE) {
-      sessionStorage.setItem(SESSION_KEY, '1');
-      setAuthed(true);
-      setAuthError('');
-    } else {
-      setAuthError('Invalid admin passcode.');
+    setAuthError('');
+    if (!email.trim() || !password) {
+      setAuthError('Please enter your admin email and password.');
+      return;
+    }
+
+    setSigningIn(true);
+    try {
+      await signInWithEmailAndPassword(auth, email.trim(), password);
+      setPassword('');
+    } catch (err) {
+      console.error('Admin login error:', err);
+      setAuthError('Invalid email or password. Make sure Email/Password login is enabled in Firebase.');
+    } finally {
+      setSigningIn(false);
     }
   };
 
-  const handleLogout = () => {
-    sessionStorage.removeItem(SESSION_KEY);
-    setAuthed(false);
+  const handleLogout = async () => {
+    await signOut(auth);
     navigate('home');
   };
 
@@ -182,7 +198,8 @@ export default function AdminDashboard() {
       });
       setEditingForm(null);
     } catch (err) {
-      setFormError(err.message || 'Could not save product.');
+      console.error('Save product error:', err);
+      setFormError(err.message || 'Could not save product to Firebase. Check Firestore Rules.');
     } finally {
       setSaving(false);
     }
@@ -193,15 +210,23 @@ export default function AdminDashboard() {
     await saveProductAdmin({ ...product, stock: nextStock });
   };
 
-  if (!authed) {
+  if (authLoading) {
+    return (
+      <div className="admin-shell" style={{ display: 'grid', placeItems: 'center', padding: '24px' }}>
+        <p style={{ color: 'var(--text-muted)' }}>Checking admin session...</p>
+      </div>
+    );
+  }
+
+  if (!adminUser) {
     return (
       <div className="admin-shell" style={{ display: 'grid', placeItems: 'center', padding: '24px' }}>
         <div className="card-box" style={{ width: '100%', maxWidth: '420px' }}>
           <h1 style={{ fontSize: '1.35rem', marginBottom: '6px' }}>
-            DEWASI MART &mdash; Store Admin
+            DEWASI MART &mdash; Cloud Admin Login
           </h1>
           <p style={{ fontSize: '0.86rem', color: 'var(--text-muted)', marginBottom: '18px' }}>
-            Restricted management portal for products, inventory, and orders.
+            Sign in with your Firebase admin email and password to manage live products and orders.
           </p>
 
           {authError && (
@@ -212,18 +237,28 @@ export default function AdminDashboard() {
 
           <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div className="form-field">
-              <label htmlFor="admin-pass">Admin Passcode</label>
+              <label htmlFor="admin-email">Admin Email</label>
+              <input
+                id="admin-email"
+                type="email"
+                className="input-control"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+            </div>
+            <div className="form-field">
+              <label htmlFor="admin-pass">Password</label>
               <input
                 id="admin-pass"
                 type="password"
                 className="input-control"
-                placeholder="Enter admin passcode"
-                value={passcode}
-                onChange={(e) => setPasscode(e.target.value)}
+                placeholder="Enter your Firebase admin password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
               />
             </div>
-            <button type="submit" className="btn btn-primary btn-full">
-              Sign In to Admin Dashboard
+            <button type="submit" className="btn btn-primary btn-full" disabled={signingIn}>
+              {signingIn ? 'Signing in...' : 'Sign In to Admin Dashboard'}
             </button>
             <button
               type="button"
@@ -246,9 +281,9 @@ export default function AdminDashboard() {
           style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}
         >
           <div>
-            <strong style={{ fontSize: '1.1rem' }}>DEWASI MART &mdash; Admin Console</strong>
-            <div style={{ fontSize: '0.78rem', color: '#aeb9b3' }}>
-              Product, Inventory &amp; Order Management
+            <strong style={{ fontSize: '1.1rem' }}>DEWASI MART &mdash; Cloud Admin Console</strong>
+            <div style={{ fontSize: '0.78rem', color: '#86efac' }}>
+              Connected to Firebase Cloud ({adminUser.email})
             </div>
           </div>
           <div style={{ display: 'flex', gap: '8px' }}>
@@ -260,7 +295,7 @@ export default function AdminDashboard() {
               View Storefront
             </button>
             <button type="button" className="btn btn-danger btn-sm" onClick={handleLogout}>
-              Lock Admin
+              Sign Out
             </button>
           </div>
         </div>
@@ -279,7 +314,7 @@ export default function AdminDashboard() {
             </strong>
           </div>
           <div className="stat-card">
-            <span>Total Orders</span>
+            <span>Live Cloud Orders</span>
             <strong>{metrics.totalOrders}</strong>
           </div>
           <div className="stat-card">
@@ -307,9 +342,12 @@ export default function AdminDashboard() {
             <button
               type="button"
               className={`btn btn-sm ${activeTab === 'orders' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => setActiveTab('orders')}
+              onClick={() => {
+                setActiveTab('orders');
+                loadAdminOrders();
+              }}
             >
-              Order Management ({orders.length})
+              Order Management ({adminOrders.length})
             </button>
           </div>
 
@@ -322,6 +360,12 @@ export default function AdminDashboard() {
                 + Add New Product
               </button>
             </div>
+          )}
+
+          {activeTab === 'orders' && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={loadAdminOrders}>
+              Refresh Orders
+            </button>
           )}
         </div>
 
@@ -517,7 +561,7 @@ export default function AdminDashboard() {
                   className="btn btn-primary btn-sm"
                   disabled={saving || uploadingImg}
                 >
-                  {saving ? 'Saving...' : 'Save Product'}
+                  {saving ? 'Saving to Cloud...' : 'Save Product'}
                 </button>
                 <button
                   type="button"
@@ -648,55 +692,68 @@ export default function AdminDashboard() {
 
         {activeTab === 'orders' && (
           <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Order ID</th>
-                  <th>Customer &amp; Village</th>
-                  <th>Items</th>
-                  <th>Total</th>
-                  <th>Mode</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {orders.map((o) => (
-                  <tr key={o.id}>
-                    <td>
-                      <strong>{o.id}</strong>
-                      <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
-                        {new Date(o.createdAt).toLocaleDateString('en-IN')}
-                      </div>
-                    </td>
-                    <td>
-                      <strong>{o.customer.name}</strong>
-                      <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                        {o.customer.phone} &bull; {o.customer.village} ({o.customer.pincode})
-                      </div>
-                    </td>
-                    <td>{o.items.reduce((s, i) => s + i.quantity, 0)} item(s)</td>
-                    <td>
-                      <strong>{formatINR(o.total)}</strong>
-                    </td>
-                    <td>{o.paymentMethod}</td>
-                    <td>
-                      <select
-                        className="select-control"
-                        value={o.status}
-                        onChange={(e) => updateOrderStatusAdmin(o.id, e.target.value)}
-                      >
-                        <option value="Pending Confirmation">Pending Confirmation</option>
-                        <option value="WhatsApp Pending">WhatsApp Pending</option>
-                        <option value="Confirmed">Confirmed</option>
-                        <option value="Dispatched">Dispatched</option>
-                        <option value="Delivered">Delivered</option>
-                        <option value="Cancelled">Cancelled</option>
-                      </select>
-                    </td>
+            {adminOrders.length === 0 ? (
+              <div style={{ padding: '32px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                No orders received in Firebase yet.
+              </div>
+            ) : (
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Order ID</th>
+                    <th>Customer &amp; Village</th>
+                    <th>Items</th>
+                    <th>Total</th>
+                    <th>Mode</th>
+                    <th>Status</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {adminOrders.map((o) => (
+                    <tr key={o.id}>
+                      <td>
+                        <strong>{o.id}</strong>
+                        <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                          {new Date(o.createdAt).toLocaleString('en-IN')}
+                        </div>
+                      </td>
+                      <td>
+                        <strong>{o.customer.name}</strong>
+                        <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                          {o.customer.phone} &bull; {o.customer.address}, {o.customer.village} (
+                          {o.customer.pincode})
+                        </div>
+                      </td>
+                      <td>
+                        {o.items.map((i) => (
+                          <div key={i.productId} style={{ fontSize: '0.8rem' }}>
+                            {i.name} &times; {i.quantity}
+                          </div>
+                        ))}
+                      </td>
+                      <td>
+                        <strong>{formatINR(o.total)}</strong>
+                      </td>
+                      <td>{o.paymentMethod}</td>
+                      <td>
+                        <select
+                          className="select-control"
+                          value={o.status}
+                          onChange={(e) => updateOrderStatusAdmin(o.id, e.target.value)}
+                        >
+                          <option value="Pending Confirmation">Pending Confirmation</option>
+                          <option value="WhatsApp Pending">WhatsApp Pending</option>
+                          <option value="Confirmed">Confirmed</option>
+                          <option value="Dispatched">Dispatched</option>
+                          <option value="Delivered">Delivered</option>
+                          <option value="Cancelled">Cancelled</option>
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         )}
       </main>
