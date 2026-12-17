@@ -1,0 +1,31 @@
+{
+  "name": "DEWASI MART - Hardware, Paints & Essentials",
+  "short_name": "DEWASI MART",
+  "description": "Shop paints, plumbing pipes, hardware tools, electricals, water tanks and irrigation supplies in Jojawar, Pali, Rajasthan.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#ffffff",
+  "theme_color": "#157a39",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
