@@ -1,6 +1,12 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
-import { auth } from '../services/firebase';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
+import { auth, googleProvider } from '../services/firebase';
 import { dataService } from '../services/dataService';
 
 const StoreContext = createContext(null);
@@ -15,11 +21,41 @@ export const formatINR = (amount) =>
 export const FREE_DELIVERY_THRESHOLD = 1999;
 export const DEMO_DELIVERY_CHARGE = 99;
 
+export const phoneToAuthEmail = (phone) => `${phone.trim()}@customer.dewasimart.local`;
+export const authEmailToPhone = (email = '') =>
+  email.endsWith('@customer.dewasimart.local')
+    ? email.replace('@customer.dewasimart.local', '')
+    : '';
+
+function parseHash() {
+  const hash = window.location.hash || '';
+  if (hash === '#/admin') return { route: 'admin', productId: null };
+  if (hash === '#/orders') return { route: 'account', productId: null };
+  if (hash === '#/checkout') return { route: 'checkout', productId: null };
+  if (hash === '#/catalog') return { route: 'catalog', productId: null };
+  if (hash.startsWith('#/product/')) {
+    return { route: 'product', productId: hash.replace('#/product/', '') };
+  }
+  return { route: 'home', productId: null };
+}
+
+function routeToHash(nextRoute, productId) {
+  if (nextRoute === 'admin') return '#/admin';
+  if (nextRoute === 'account') return '#/orders';
+  if (nextRoute === 'checkout') return '#/checkout';
+  if (nextRoute === 'catalog') return '#/catalog';
+  if (nextRoute === 'product' && productId) return `#/product/${productId}`;
+  return '#/';
+}
+
 export function StoreProvider({ children }) {
+  const initialHash = parseHash();
+
   const [products, setProducts] = useState([]);
   const [orders, setOrders] = useState(() => dataService.loadMyOrders());
   const [adminOrders, setAdminOrders] = useState([]);
   const [adminUser, setAdminUser] = useState(null);
+  const [customerUser, setCustomerUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
 
   const [cart, setCart] = useState(() => dataService.loadCart());
@@ -29,14 +65,12 @@ export function StoreProvider({ children }) {
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
 
-  const [route, setRoute] = useState(() =>
-    window.location.hash === '#/admin' ? 'admin' : 'home'
-  );
-  const [selectedProductId, setSelectedProductId] = useState(null);
+  const [route, setRoute] = useState(initialHash.route);
+  const [selectedProductId, setSelectedProductId] = useState(initialHash.productId);
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [cartOpen, setCartOpen] = useState(false);
-  const [lastOrder, setLastOrder] = useState(null);
+  const [lastOrder, setLastOrder] = useState(() => dataService.loadLastOrder());
 
   const showToast = (message) => {
     setToast(message);
@@ -50,15 +84,15 @@ export function StoreProvider({ children }) {
 
   useEffect(() => {
     const onHashChange = () => {
-      if (window.location.hash === '#/admin') {
-        setRoute('admin');
-      } else if (route === 'admin') {
-        setRoute('home');
+      const parsed = parseHash();
+      setRoute(parsed.route);
+      if (parsed.productId) {
+        setSelectedProductId(parsed.productId);
       }
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, [route]);
+  }, []);
 
   const loadInitialData = async () => {
     setLoading(true);
@@ -84,19 +118,53 @@ export function StoreProvider({ children }) {
     }
   };
 
+  const loadCustomerCloudData = async (user) => {
+    try {
+      const [cloudProfile, cloudOrders] = await Promise.all([
+        dataService.getCustomerProfileCloud(user.uid),
+        dataService.getCustomerOrders(user.uid),
+      ]);
+
+      const phoneFromAuth = authEmailToPhone(user.email || '');
+      const localProfile = dataService.loadCustomerProfile();
+      const mergedProfile = {
+        name: cloudProfile?.name || localProfile.name || user.displayName || '',
+        phone: cloudProfile?.phone || localProfile.phone || phoneFromAuth || '',
+        address: cloudProfile?.address || localProfile.address || '',
+        village: cloudProfile?.village || localProfile.village || '',
+        pincode: cloudProfile?.pincode || localProfile.pincode || '',
+      };
+
+      setCustomerProfile(mergedProfile);
+      dataService.saveCustomerProfile(mergedProfile);
+      setOrders(cloudOrders);
+    } catch (err) {
+      console.error('Customer cloud data error:', err);
+    }
+  };
+
   useEffect(() => {
     loadInitialData();
   }, []);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setAdminUser(user);
-      setAuthLoading(false);
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      const isAdmin = user?.email === 'dewasimart@gmail.com';
+      setAdminUser(isAdmin ? user : null);
+      setCustomerUser(user || null);
+
       if (user) {
-        loadAdminOrders();
+        await loadCustomerCloudData(user);
+        if (isAdmin) {
+          await loadAdminOrders();
+        } else {
+          setAdminOrders([]);
+        }
       } else {
         setAdminOrders([]);
+        setOrders(dataService.loadMyOrders());
       }
+      setAuthLoading(false);
     });
     return () => unsub();
   }, []);
@@ -106,13 +174,14 @@ export function StoreProvider({ children }) {
   }, [cart]);
 
   const navigate = (nextRoute, options = {}) => {
+    const nextProdId = options.productId !== undefined ? options.productId : selectedProductId;
     if (options.category !== undefined) setSelectedCategory(options.category);
     if (options.productId !== undefined) setSelectedProductId(options.productId);
     if (options.search !== undefined) setSearchQuery(options.search);
-    if (nextRoute === 'admin') {
-      window.location.hash = '#/admin';
-    } else if (window.location.hash === '#/admin') {
-      window.location.hash = '';
+
+    const targetHash = routeToHash(nextRoute, nextProdId);
+    if (window.location.hash !== targetHash) {
+      window.location.hash = targetHash;
     }
     setRoute(nextRoute);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -194,6 +263,45 @@ export function StoreProvider({ children }) {
 
   const clearCart = () => setCart([]);
 
+  const clearLastOrder = () => {
+    dataService.clearLastOrder();
+    setLastOrder(null);
+  };
+
+  // Customer Authentication Actions
+  const loginWithGoogle = async () => {
+    const cred = await signInWithPopup(auth, googleProvider);
+    showToast(`Welcome, ${cred.user.displayName || 'Customer'}!`);
+    return cred.user;
+  };
+
+  const loginWithPhone = async (phone, password) => {
+    const cred = await signInWithEmailAndPassword(auth, phoneToAuthEmail(phone), password);
+    showToast(`Signed in with ${phone}`);
+    return cred.user;
+  };
+
+  const registerWithPhone = async ({ name, phone, password }) => {
+    const cred = await createUserWithEmailAndPassword(auth, phoneToAuthEmail(phone), password);
+    const profile = {
+      name: name.trim(),
+      phone: phone.trim(),
+      address: '',
+      village: '',
+      pincode: '',
+    };
+    await dataService.saveCustomerProfileCloud(cred.user.uid, profile);
+    dataService.saveCustomerProfile(profile);
+    setCustomerProfile(profile);
+    showToast('Account created & signed in!');
+    return cred.user;
+  };
+
+  const logoutCustomer = async () => {
+    await signOut(auth);
+    showToast('Signed out');
+  };
+
   const placeOrder = async ({ customer, paymentMethod }) => {
     const items = cartItemsDetailed.map((item) => ({
       productId: item.product.id,
@@ -213,10 +321,17 @@ export function StoreProvider({ children }) {
       status: paymentMethod === 'WhatsApp Order' ? 'WhatsApp Pending' : 'Pending Confirmation',
     };
 
-    const { newOrder } = await dataService.createOrder(payload);
+    const { newOrder } = await dataService.createOrder(payload, customerUser?.uid || null);
     dataService.saveCustomerProfile(customer);
     setCustomerProfile(customer);
-    setOrders(dataService.loadMyOrders());
+
+    if (customerUser) {
+      const refreshed = await dataService.getCustomerOrders(customerUser.uid);
+      setOrders(refreshed);
+    } else {
+      setOrders(dataService.loadMyOrders());
+    }
+
     setLastOrder(newOrder);
     clearCart();
     if (adminUser) {
@@ -255,6 +370,7 @@ export function StoreProvider({ children }) {
     orders,
     adminOrders,
     adminUser,
+    customerUser,
     authLoading,
     cart,
     cartItemsDetailed,
@@ -282,6 +398,11 @@ export function StoreProvider({ children }) {
     updateCartQty,
     removeFromCart,
     clearCart,
+    clearLastOrder,
+    loginWithGoogle,
+    loginWithPhone,
+    registerWithPhone,
+    logoutCustomer,
     placeOrder,
     saveProductAdmin,
     deleteProductAdmin,
