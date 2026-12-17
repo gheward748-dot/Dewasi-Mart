@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { STORE_CONTACT_PLACEHOLDERS } from '../data/demoData';
 import { formatINR, useStore } from '../context/StoreContext';
+
+const JUST_ORDERED_KEY = 'dewasi_mart_just_ordered';
 
 export default function CheckoutPage() {
   const {
@@ -9,8 +11,11 @@ export default function CheckoutPage() {
     deliveryFee,
     cartTotal,
     customerProfile,
+    customerUser,
+    loginWithGoogle,
     placeOrder,
     lastOrder,
+    clearLastOrder,
     navigate,
   } = useStore();
 
@@ -21,6 +26,18 @@ export default function CheckoutPage() {
     village: customerProfile.village || '',
     pincode: customerProfile.pincode || '',
   });
+
+  // Auto-fill when logged-in cloud profile loads
+  useEffect(() => {
+    setForm((prev) => ({
+      name: prev.name || customerProfile.name || '',
+      phone: prev.phone || customerProfile.phone || '',
+      address: prev.address || customerProfile.address || '',
+      village: prev.village || customerProfile.village || '',
+      pincode: prev.pincode || customerProfile.pincode || '',
+    }));
+  }, [customerProfile]);
+
   const [paymentMethod, setPaymentMethod] = useState('Cash on Delivery');
   const [errors, setErrors] = useState({});
   const [submitting, setSubmitting] = useState(false);
@@ -92,6 +109,7 @@ export default function CheckoutPage() {
         },
         paymentMethod,
       });
+      sessionStorage.setItem(JUST_ORDERED_KEY, '1');
       setOrderCompleted(true);
 
       if (paymentMethod === 'WhatsApp Order') {
@@ -104,7 +122,20 @@ export default function CheckoutPage() {
     }
   };
 
-  if (orderCompleted && lastOrder) {
+  const showConfirmation = Boolean(
+    lastOrder &&
+      (orderCompleted ||
+        (cartItemsDetailed.length === 0 && sessionStorage.getItem(JUST_ORDERED_KEY) === '1'))
+  );
+
+  const handleDoneNavigating = (targetRoute) => {
+    sessionStorage.removeItem(JUST_ORDERED_KEY);
+    setOrderCompleted(false);
+    clearLastOrder();
+    navigate(targetRoute);
+  };
+
+  if (showConfirmation) {
     const whatsappSlip = buildWhatsAppMessage(lastOrder);
     const whatsappUrl = getWhatsAppUrl(lastOrder);
 
@@ -165,14 +196,14 @@ export default function CheckoutPage() {
               <button
                 type="button"
                 className="btn btn-secondary"
-                onClick={() => navigate('home')}
+                onClick={() => handleDoneNavigating('home')}
               >
                 Continue Shopping
               </button>
               <button
                 type="button"
-                className="btn btn-secondary"
-                onClick={() => navigate('account')}
+                className="btn btn-primary"
+                onClick={() => handleDoneNavigating('account')}
               >
                 View My Orders
               </button>
@@ -192,13 +223,22 @@ export default function CheckoutPage() {
             <p style={{ color: 'var(--text-muted)', marginBottom: '18px' }}>
               Add products to your cart before proceeding to checkout.
             </p>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => navigate('catalog', { category: 'All' })}
-            >
-              Browse Catalog
-            </button>
+            <div style={{ display: 'flex', justifyContent: 'center', gap: '12px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => navigate('catalog', { category: 'All' })}
+              >
+                Browse Catalog
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => navigate('account')}
+              >
+                View Past Orders
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -211,9 +251,43 @@ export default function CheckoutPage() {
         <h1 className="section-title" style={{ marginBottom: '6px' }}>
           Checkout
         </h1>
-        <p className="section-sub" style={{ marginBottom: '24px' }}>
+        <p className="section-sub" style={{ marginBottom: '18px' }}>
           Choose Cash on Delivery or Order via WhatsApp.
         </p>
+
+        {!customerUser && (
+          <div
+            className="alert alert-info"
+            style={{
+              marginBottom: '20px',
+              display: 'flex',
+              flexWrap: 'wrap',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '12px',
+            }}
+          >
+            <span>
+              <strong>Save your order history:</strong> Sign in with Google or Mobile Number so you can track this order anytime.
+            </span>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => loginWithGoogle().catch(() => {})}
+              >
+                Sign in with Google
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => navigate('account')}
+              >
+                Mobile Login
+              </button>
+            </div>
+          </div>
+        )}
 
         {submitError && (
           <div className="alert alert-error" style={{ marginBottom: '18px' }}>
