@@ -10,6 +10,7 @@ export default function Navbar() {
     searchQuery,
     setSearchQuery,
     selectedCategory,
+    customerUser,
     navigate,
     route,
   } = useStore();
@@ -74,7 +75,9 @@ export default function Navbar() {
                 aria-label="Customer account and orders"
               >
                 <UserIcon size={18} />
-                <span className="icon-btn-label">Orders</span>
+                <span className="icon-btn-label">
+                  {customerUser ? 'My Orders' : 'Login / Orders'}
+                </span>
               </button>
 
               <button
