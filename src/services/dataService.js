@@ -2,11 +2,13 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   orderBy,
   query,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { db } from './firebase';
@@ -16,6 +18,7 @@ const KEYS = {
   CART: 'dewasi_mart_cart_v1',
   CUSTOMER: 'dewasi_mart_customer_v1',
   MY_ORDERS: 'dewasi_mart_my_orders_v1',
+  LAST_ORDER: 'dewasi_mart_last_order_v1',
 };
 
 function readStorage(key, fallback) {
@@ -84,17 +87,48 @@ export const dataService = {
     return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
   },
 
-  async createOrder(orderPayload) {
+  async getCustomerOrders(uid) {
+    const q = query(collection(db, 'orders'), where('userId', '==', uid));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ ...d.data(), id: d.id }))
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  },
+
+  async getCustomerProfileCloud(uid) {
+    const snap = await getDoc(doc(db, 'customers', uid));
+    return snap.exists() ? snap.data() : null;
+  },
+
+  async saveCustomerProfileCloud(uid, profile) {
+    await setDoc(
+      doc(db, 'customers', uid),
+      { ...profile, updatedAt: new Date().toISOString() },
+      { merge: true }
+    );
+  },
+
+  async createOrder(orderPayload, uid = null) {
     const orderId = `DM-ORD-${Math.floor(1000 + Math.random() * 9000)}`;
     const newOrder = {
       ...orderPayload,
       id: orderId,
+      userId: uid || null,
       createdAt: new Date().toISOString(),
     };
     await setDoc(doc(db, 'orders', orderId), newOrder);
 
+    if (uid && orderPayload.customer) {
+      await setDoc(
+        doc(db, 'customers', uid),
+        { ...orderPayload.customer, updatedAt: new Date().toISOString() },
+        { merge: true }
+      );
+    }
+
     const myOrders = readStorage(KEYS.MY_ORDERS, []);
     writeStorage(KEYS.MY_ORDERS, [newOrder, ...myOrders]);
+    writeStorage(KEYS.LAST_ORDER, newOrder);
 
     return { newOrder };
   },
@@ -106,6 +140,18 @@ export const dataService = {
 
   loadMyOrders() {
     return readStorage(KEYS.MY_ORDERS, []);
+  },
+
+  loadLastOrder() {
+    return readStorage(KEYS.LAST_ORDER, null);
+  },
+
+  clearLastOrder() {
+    try {
+      localStorage.removeItem(KEYS.LAST_ORDER);
+    } catch (err) {
+      console.error(err);
+    }
   },
 
   loadCart() {
