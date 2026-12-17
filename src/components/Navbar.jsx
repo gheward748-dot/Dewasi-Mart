@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { CATEGORIES } from '../data/demoData';
 import { useStore } from '../context/StoreContext';
 import { CartIcon, CloseIcon, SearchIcon, UserIcon } from './Icons';
@@ -13,7 +13,42 @@ export default function Navbar() {
     customerUser,
     navigate,
     route,
+    showToast,
   } = useStore();
+
+  const [canInstall, setCanInstall] = useState(() => Boolean(window.__dmInstallPrompt));
+  const [isInstalled, setIsInstalled] = useState(() =>
+    window.matchMedia('(display-mode: standalone)').matches
+  );
+
+  useEffect(() => {
+    const onReady = () => setCanInstall(true);
+    const onInstalled = () => {
+      setCanInstall(false);
+      setIsInstalled(true);
+      showToast('DEWASI MART app installed!');
+    };
+    window.addEventListener('dm-install-ready', onReady);
+    window.addEventListener('dm-app-installed', onInstalled);
+    return () => {
+      window.removeEventListener('dm-install-ready', onReady);
+      window.removeEventListener('dm-app-installed', onInstalled);
+    };
+  }, [showToast]);
+
+  const handleInstallClick = async () => {
+    const promptEvent = window.__dmInstallPrompt;
+    if (promptEvent) {
+      promptEvent.prompt();
+      const choice = await promptEvent.userChoice;
+      if (choice.outcome === 'accepted') {
+        window.__dmInstallPrompt = null;
+        setCanInstall(false);
+      }
+    } else {
+      showToast('To install: tap your browser menu (⋮ or Share) and select "Install app" or "Add to Home Screen".');
+    }
+  };
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
@@ -36,7 +71,18 @@ export default function Navbar() {
               onClick={() => navigate('home', { category: 'All', search: '' })}
               style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left' }}
             >
-              <div className="brand-mark">DM</div>
+              <img
+                src="./icon-192.png"
+                alt="DEWASI MART"
+                width={40}
+                height={40}
+                style={{
+                  borderRadius: '10px',
+                  objectFit: 'cover',
+                  flexShrink: 0,
+                  display: 'block',
+                }}
+              />
               <div className="brand-text-wrap">
                 <span className="brand-name">DEWASI MART</span>
                 <span className="brand-sub">Rajasthan Retail &amp; Hardware</span>
@@ -68,6 +114,28 @@ export default function Navbar() {
             </form>
 
             <div className="nav-actions">
+              {!isInstalled && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={handleInstallClick}
+                  title="Install DEWASI MART App"
+                  aria-label="Install DEWASI MART App"
+                  style={
+                    canInstall
+                      ? { borderColor: 'var(--green)', color: 'var(--green-dark)' }
+                      : undefined
+                  }
+                >
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                  <span className="icon-btn-label">Install App</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 className="icon-btn"
