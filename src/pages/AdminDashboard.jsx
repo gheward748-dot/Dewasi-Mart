@@ -6,6 +6,7 @@ import { formatINR, useStore } from '../context/StoreContext';
 import { downloadBillPdf, shareBillPdf } from '../services/billPdf';
 import BillModal from '../components/BillModal';
 import CounterBillModal from '../components/CounterBillModal';
+import KhataTab from '../components/KhataTab';
 
 const EMPTY_FORM = {
   id: '',
@@ -90,6 +91,7 @@ export default function AdminDashboard() {
     deleteProductAdmin,
     updateOrderStatusAdmin,
     updateOrderDetailsAdmin,
+    recordKhataPaymentsAdmin,
     createCounterBillAdmin,
     deleteOrderAdmin,
     resetCatalogAdmin,
@@ -212,7 +214,9 @@ export default function AdminDashboard() {
           : 0;
       const statusMatch =
         orderStatusFilter === 'All' ||
-        (orderStatusFilter === 'UDHAAR' ? balanceDue > 0 && o.status !== 'Cancelled' : o.status === orderStatusFilter);
+        (orderStatusFilter === 'UDHAAR'
+          ? balanceDue > 0 && o.status !== 'Cancelled'
+          : o.status === orderStatusFilter);
       const queryMatch =
         !q ||
         (o.id || '').toLowerCase().includes(q) ||
@@ -583,11 +587,8 @@ export default function AdminDashboard() {
           <div
             className="stat-card"
             style={{ cursor: 'pointer' }}
-            onClick={() => {
-              setActiveTab('orders');
-              setOrderStatusFilter('UDHAAR');
-            }}
-            title="Click to view bills with Udhaar / Balance Due"
+            onClick={() => setActiveTab('khata')}
+            title="Click to open Khata / Udhaar Ledger"
           >
             <span>Active Revenue (Udhaar: {formatINR(metrics.totalUdhaar)})</span>
             <strong>{formatINR(metrics.activeRevenue)}</strong>
@@ -623,6 +624,16 @@ export default function AdminDashboard() {
               }}
             >
               Orders &amp; Billing ({adminOrders.length})
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${activeTab === 'khata' ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => {
+                setActiveTab('khata');
+                loadAdminOrders();
+              }}
+            >
+              Khata / Udhaar ({formatINR(metrics.totalUdhaar)})
             </button>
           </div>
 
@@ -1332,9 +1343,18 @@ export default function AdminDashboard() {
             </div>
           </>
         )}
+
+        {/* TAB 4: Khata / Udhaar Ledger */}
+        {activeTab === 'khata' && (
+          <KhataTab
+            orders={adminOrders}
+            onRecordPayments={recordKhataPaymentsAdmin}
+            onOpenBill={(id) => setActiveBillOrderId(id)}
+            showToast={showToast}
+          />
+        )}
       </main>
 
-      {/* In-App Bill Viewer / Editor / PDF Modal */}
       {activeBillOrder && (
         <BillModal
           order={activeBillOrder}
@@ -1344,7 +1364,6 @@ export default function AdminDashboard() {
         />
       )}
 
-      {/* In-Shop Counter Bill Creator (POS) */}
       {showCounterBill && (
         <CounterBillModal
           products={products}
