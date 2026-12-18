@@ -7,6 +7,7 @@ import { downloadBillPdf, shareBillPdf } from '../services/billPdf';
 import BillModal from '../components/BillModal';
 import CounterBillModal from '../components/CounterBillModal';
 import KhataTab from '../components/KhataTab';
+import QrGeneratorModal from '../components/QrGeneratorModal';
 
 const EMPTY_FORM = {
   id: '',
@@ -118,6 +119,7 @@ export default function AdminDashboard() {
   const [orderStatusFilter, setOrderStatusFilter] = useState('All');
   const [activeBillOrderId, setActiveBillOrderId] = useState(null);
   const [showCounterBill, setShowCounterBill] = useState(false);
+  const [qrModalData, setQrModalData] = useState(null);
 
   // Add/Edit Product Form
   const [editingForm, setEditingForm] = useState(null);
@@ -139,6 +141,13 @@ export default function AdminDashboard() {
     ).length;
     const activeOrders = adminOrders.filter((o) => o.status !== 'Cancelled');
     const activeRevenue = activeOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
+
+    const todayStr = new Date().toLocaleDateString('en-IN');
+    const todayOrders = activeOrders.filter(
+      (o) => new Date(o.createdAt).toLocaleDateString('en-IN') === todayStr
+    );
+    const todayRevenue = todayOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
+
     const totalUdhaar = activeOrders.reduce((sum, o) => {
       if (o.paidAmount === undefined || o.paidAmount === null || o.paidAmount === '') return sum;
       return sum + Math.max(0, Number(o.total) - Number(o.paidAmount));
@@ -151,6 +160,8 @@ export default function AdminDashboard() {
       pendingOrders,
       totalOrders: adminOrders.length,
       activeRevenue,
+      todayRevenue,
+      todayCount: todayOrders.length,
       totalUdhaar,
     };
   }, [products, adminOrders]);
@@ -539,6 +550,13 @@ export default function AdminDashboard() {
             <button
               type="button"
               className="btn btn-secondary btn-sm"
+              onClick={() => setQrModalData({ amount: '', note: '' })}
+            >
+              UPI QR
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
               onClick={() => navigate('home')}
             >
               View Storefront
@@ -553,8 +571,8 @@ export default function AdminDashboard() {
       <main className="container" style={{ paddingBottom: '48px' }}>
         <div className="admin-stats">
           <div className="stat-card">
-            <span>Total Catalog Items</span>
-            <strong>{metrics.totalProducts}</strong>
+            <span>Today&apos;s Sales ({metrics.todayCount} bills)</span>
+            <strong style={{ color: 'var(--green-dark)' }}>{formatINR(metrics.todayRevenue)}</strong>
           </div>
           <div
             className="stat-card"
@@ -565,7 +583,7 @@ export default function AdminDashboard() {
             }}
             title="Click to view low stock items"
           >
-            <span>Low / Out of Stock</span>
+            <span>Low / Out of Stock ({metrics.totalProducts} items)</span>
             <strong style={{ color: metrics.outOfStock > 0 ? 'var(--danger)' : 'var(--text)' }}>
               {metrics.lowStock} / {metrics.outOfStock}
             </strong>
@@ -590,8 +608,10 @@ export default function AdminDashboard() {
             onClick={() => setActiveTab('khata')}
             title="Click to open Khata / Udhaar Ledger"
           >
-            <span>Active Revenue (Udhaar: {formatINR(metrics.totalUdhaar)})</span>
-            <strong>{formatINR(metrics.activeRevenue)}</strong>
+            <span>Market Udhaar (Active: {formatINR(metrics.activeRevenue)})</span>
+            <strong style={{ color: metrics.totalUdhaar > 0 ? 'var(--danger)' : 'var(--green-dark)' }}>
+              {formatINR(metrics.totalUdhaar)}
+            </strong>
           </div>
         </div>
 
@@ -655,6 +675,13 @@ export default function AdminDashboard() {
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowCounterBill(true)}>
                 + New Counter Bill
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setQrModalData({ amount: '', note: '' })}
+              >
+                UPI QR
               </button>
               <button type="button" className="btn btn-secondary btn-sm" onClick={handleExportOrdersCsv}>
                 Export Orders CSV
@@ -1350,6 +1377,7 @@ export default function AdminDashboard() {
             orders={adminOrders}
             onRecordPayments={recordKhataPaymentsAdmin}
             onOpenBill={(id) => setActiveBillOrderId(id)}
+            onOpenQr={(amount, note) => setQrModalData({ amount, note })}
             showToast={showToast}
           />
         )}
@@ -1367,8 +1395,18 @@ export default function AdminDashboard() {
       {showCounterBill && (
         <CounterBillModal
           products={products}
+          orders={adminOrders}
           onClose={() => setShowCounterBill(false)}
           onCreateBill={handleCreateCounterBill}
+          showToast={showToast}
+        />
+      )}
+
+      {qrModalData && (
+        <QrGeneratorModal
+          initialAmount={qrModalData.amount}
+          initialNote={qrModalData.note}
+          onClose={() => setQrModalData(null)}
           showToast={showToast}
         />
       )}
