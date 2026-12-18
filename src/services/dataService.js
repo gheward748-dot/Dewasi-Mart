@@ -154,6 +154,16 @@ export const dataService = {
     }
   },
 
+  clearLocalCustomerData() {
+    try {
+      localStorage.removeItem(KEYS.MY_ORDERS);
+      localStorage.removeItem(KEYS.CUSTOMER);
+      localStorage.removeItem(KEYS.LAST_ORDER);
+    } catch (err) {
+      console.error(err);
+    }
+  },
+
   loadCart() {
     return readStorage(KEYS.CART, []);
   },
