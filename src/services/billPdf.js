@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { STORE_CONTACT_PLACEHOLDERS } from '../data/demoData';
+import { drawQrOnPdf, getOrderQrDetails, STORE_UPI_ID } from './upiQr';
 
 const ONES = [
   '', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
@@ -42,7 +43,7 @@ function formatPdfRs(amount) {
 
 export function buildInvoicePdfDoc(order) {
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
-  const pageW = doc.internal.pageSize.getWidth(); // 595
+  const pageW = doc.internal.pageSize.getWidth();
   const margin = 36;
   const contentW = pageW - margin * 2;
   let y = 40;
@@ -90,7 +91,7 @@ export function buildInvoicePdfDoc(order) {
   doc.line(margin, y, pageW - margin, y);
   y += 16;
 
-  // Customer & Payment Info Box
+  // Customer Info Box
   const custName = order.customer?.name || 'Walk-in Customer';
   const custPhone = order.customer?.phone || '-';
   const custAddrParts = [
@@ -192,14 +193,13 @@ export function buildInvoicePdfDoc(order) {
     y += rowH;
   });
 
-  if (y > 640) {
+  if (y > 570) {
     doc.addPage();
-    y = 40;
+    y = 44;
   }
 
   y += 14;
 
-  // Totals Section
   const discount = Number(order.discount) || 0;
   const deliveryFee = Number(order.deliveryFee) || 0;
   const subtotal = Number(order.subtotal) || 0;
@@ -217,20 +217,49 @@ export function buildInvoicePdfDoc(order) {
   doc.text('Amount in Words:', margin, y + 6);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(27, 32, 29);
-  const wordsWrap = doc.splitTextToSize(numberToIndianWords(total), 270);
+  const wordsWrap = doc.splitTextToSize(numberToIndianWords(total), 265);
   doc.text(wordsWrap, margin, y + 18);
 
+  let leftCursorY = y + 20 + wordsWrap.length * 11;
   if (order.notes) {
-    const notesY = y + 22 + wordsWrap.length * 11;
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(90, 101, 95);
-    doc.text('Notes:', margin, notesY);
+    doc.text('Notes:', margin, leftCursorY);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(27, 32, 29);
-    doc.text(doc.splitTextToSize(order.notes, 270), margin, notesY + 12);
+    const noteWrap = doc.splitTextToSize(order.notes, 265);
+    doc.text(noteWrap, margin, leftCursorY + 12);
+    leftCursorY += 16 + noteWrap.length * 11;
   }
 
-  // Numeric Totals on Right
+  // Scannable Fixed-Amount UPI QR Card
+  const qrDetails = getOrderQrDetails(order);
+  const qrCardY = leftCursorY + 6;
+  const qrCardH = 92;
+  doc.setFillColor(248, 250, 249);
+  doc.setDrawColor(21, 128, 61);
+  doc.setLineWidth(0.8);
+  doc.roundedRect(margin, qrCardY, 265, qrCardH, 5, 5, 'FD');
+
+  drawQrOnPdf(doc, qrDetails.upiUrl, margin + 10, qrCardY + 9, 74);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(21, 128, 61);
+  doc.text('SCAN & PAY VIA UPI', margin + 96, qrCardY + 24);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.8);
+  doc.setTextColor(27, 32, 29);
+  doc.text(qrDetails.label, margin + 96, qrCardY + 40);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.2);
+  doc.setTextColor(90, 101, 95);
+  doc.text(`UPI ID: ${qrDetails.upiId}`, margin + 96, qrCardY + 56);
+  doc.text('PhonePe | GPay | Paytm | BHIM', margin + 96, qrCardY + 70);
+
+  // Totals on Right
   let ty = y + 6;
   const labelX = pageW - margin - 115;
   const valX = pageW - margin;
@@ -281,8 +310,8 @@ export function buildInvoicePdfDoc(order) {
     doc.text(formatPdfRs(balanceDue), valX, ty, { align: 'right' });
   }
 
-  // Footer & Signature
-  const footerY = Math.max(ty + 48, 760);
+  // Footer
+  const footerY = Math.max(ty + 48, qrCardY + qrCardH + 34, 775);
   doc.setDrawColor(226, 232, 228);
   doc.line(margin, footerY - 24, pageW - margin, footerY - 24);
   doc.setFont('helvetica', 'normal');
@@ -312,7 +341,6 @@ export async function shareBillPdf(order, onNotify) {
   const cleanPhone = String(order.customer?.phone || '').replace(/\D/g, '');
   const waPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
 
-  // On Android / mobile phones, opens Share Sheet with the real PDF file ready for WhatsApp
   if (navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
     try {
       await navigator.share({
@@ -327,7 +355,6 @@ export async function shareBillPdf(order, onNotify) {
     }
   }
 
-  // On Desktop / Laptop: downloads PDF + opens customer's WhatsApp chat with full itemized bill
   doc.save(fileName);
 
   const itemLines = (order.items || [])
@@ -353,6 +380,7 @@ export async function shareBillPdf(order, onNotify) {
           Math.max(0, Number(order.total) - Number(order.paidAmount))
         )}`
       : null,
+    `Pay via UPI ID: ${STORE_UPI_ID}`,
     ``,
     `Thank you! - DEWASI MART, Jojawar (+91 ${STORE_CONTACT_PLACEHOLDERS.phone})`,
   ]
@@ -366,7 +394,7 @@ export async function shareBillPdf(order, onNotify) {
       'noopener,noreferrer'
     );
     if (onNotify) {
-      onNotify('PDF downloaded & WhatsApp opened! Drag the PDF from Downloads into the chat if needed.');
+      onNotify('PDF downloaded & WhatsApp opened! Drag the PDF from Downloads into the chat.');
     }
   } else if (onNotify) {
     onNotify('PDF bill downloaded! Enter a valid 10-digit customer phone to open WhatsApp.');
