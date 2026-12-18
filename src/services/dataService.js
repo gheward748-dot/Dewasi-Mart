@@ -143,6 +143,18 @@ export const dataService = {
     return this.getOrders();
   },
 
+  async recordBillPayments(billUpdates) {
+    const batch = writeBatch(db);
+    billUpdates.forEach(({ orderId, paidAmount, paymentHistory }) => {
+      batch.update(doc(db, 'orders', orderId), {
+        paidAmount,
+        paymentHistory,
+      });
+    });
+    await batch.commit();
+    return this.getOrders();
+  },
+
   async createCounterBill(billPayload, deductStock = true) {
     const billId = `DM-BILL-${Math.floor(1000 + Math.random() * 9000)}`;
     const newOrder = {
