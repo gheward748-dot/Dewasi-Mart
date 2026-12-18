@@ -377,6 +377,21 @@ export function StoreProvider({ children }) {
     showToast(`Order ${orderId} marked as ${status}`);
   };
 
+  const updateOrderDetailsAdmin = async (orderId, fields) => {
+    const updated = await dataService.updateOrderDetails(orderId, fields);
+    setAdminOrders(updated);
+    showToast(`Bill ${orderId} updated`);
+  };
+
+  const createCounterBillAdmin = async (billPayload, deductStock = true) => {
+    const { newOrder, orders: updatedOrders, products: updatedProducts } =
+      await dataService.createCounterBill(billPayload, deductStock);
+    setAdminOrders(updatedOrders);
+    setProducts(updatedProducts);
+    showToast(`Counter bill ${newOrder.id} saved!`);
+    return newOrder;
+  };
+
   const deleteOrderAdmin = async (orderId) => {
     const updated = await dataService.deleteOrder(orderId);
     setAdminOrders(updated);
@@ -431,6 +446,8 @@ export function StoreProvider({ children }) {
     saveProductAdmin,
     deleteProductAdmin,
     updateOrderStatusAdmin,
+    updateOrderDetailsAdmin,
+    createCounterBillAdmin,
     deleteOrderAdmin,
     resetCatalogAdmin,
     showToast,
