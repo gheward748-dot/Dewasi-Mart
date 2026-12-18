@@ -50,7 +50,7 @@ export function buildInvoicePdfDoc(order) {
   // Brand Header
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(20);
-  doc.setTextColor(21, 128, 61); // Dewasi Mart Green
+  doc.setTextColor(21, 128, 61);
   doc.text('DEWASI MART', margin, y);
 
   doc.setFont('helvetica', 'bold');
@@ -312,7 +312,7 @@ export async function shareBillPdf(order, onNotify) {
   const cleanPhone = String(order.customer?.phone || '').replace(/\D/g, '');
   const waPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
 
-  // On Android / mobile browsers, share the real PDF file directly via WhatsApp / Share Sheet
+  // On Android / mobile phones, opens Share Sheet with the real PDF file ready for WhatsApp
   if (navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
     try {
       await navigator.share({
@@ -327,20 +327,34 @@ export async function shareBillPdf(order, onNotify) {
     }
   }
 
-  // Fallback on Desktop browsers: download PDF + open customer's WhatsApp chat
+  // On Desktop / Laptop: downloads PDF + opens customer's WhatsApp chat with full itemized bill
   doc.save(fileName);
+
+  const itemLines = (order.items || [])
+    .map(
+      (i, idx) =>
+        `${idx + 1}. ${i.name} (${i.unit || ''}) x ${i.quantity} = ${formatPdfRs(
+          i.price * i.quantity
+        )}`
+    )
+    .join('\n');
+
   const msg = [
-    `Namaste ${order.customer?.name || ''},`,
-    `Here is your bill from *DEWASI MART (Jojawar)*:`,
+    `*DEWASI MART - BILL RECEIPT*`,
     `Bill No: *${order.id}*`,
-    `Total Amount: *${formatPdfRs(order.total)}*`,
+    `Customer: ${order.customer?.name || 'Customer'}`,
+    ``,
+    itemLines,
+    ``,
+    order.discount > 0 ? `Discount: - ${formatPdfRs(order.discount)}` : null,
+    `*Total Payable: ${formatPdfRs(order.total)}*`,
     order.paidAmount !== undefined && order.paidAmount !== null && order.paidAmount !== ''
       ? `Paid: ${formatPdfRs(order.paidAmount)} | Balance Due: ${formatPdfRs(
           Math.max(0, Number(order.total) - Number(order.paidAmount))
         )}`
       : null,
     ``,
-    `(Please find the PDF bill attached.)`,
+    `Thank you! - DEWASI MART, Jojawar (+91 ${STORE_CONTACT_PLACEHOLDERS.phone})`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -352,9 +366,9 @@ export async function shareBillPdf(order, onNotify) {
       'noopener,noreferrer'
     );
     if (onNotify) {
-      onNotify('PDF downloaded! Just attach it in the WhatsApp chat that opened.');
+      onNotify('PDF downloaded & WhatsApp opened! Drag the PDF from Downloads into the chat if needed.');
     }
   } else if (onNotify) {
-    onNotify('PDF bill downloaded!');
+    onNotify('PDF bill downloaded! Enter a valid 10-digit customer phone to open WhatsApp.');
   }
 }
