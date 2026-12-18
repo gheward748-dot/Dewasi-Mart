@@ -7,6 +7,7 @@ export default function KhataTab({
   orders,
   onRecordPayments,
   onOpenBill,
+  onOpenQr,
   showToast,
 }) {
   const [search, setSearch] = useState('');
@@ -14,7 +15,6 @@ export default function KhataTab({
   const [expandedKey, setExpandedKey] = useState(null);
   const [payModalCustomer, setPayModalCustomer] = useState(null);
 
-  // Payment modal fields
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState('Cash');
   const [payNote, setPayNote] = useState('');
@@ -22,7 +22,6 @@ export default function KhataTab({
   const [savingPay, setSavingPay] = useState(false);
   const [lastReceipt, setLastReceipt] = useState(null);
 
-  // Group all Khata / Credit / Paid-tracked bills by customer phone or name
   const customerAccounts = useMemo(() => {
     const map = {};
     orders.forEach((o) => {
@@ -211,7 +210,7 @@ export default function KhataTab({
       ``,
       `*Total Balance Due: ${formatINR(acc.totalDue)}*`,
       ``,
-      `Please pay via Cash or UPI on +91 ${STORE_CONTACT_PLACEHOLDERS.phone}. Thank you!`,
+      `Pay via UPI (8875616577@okbizaxis) or Cash. For help call +91 ${STORE_CONTACT_PLACEHOLDERS.phone}. Thank you!`,
     ].join('\n');
 
     window.open(
@@ -246,7 +245,6 @@ export default function KhataTab({
 
   return (
     <div>
-      {/* Receipt Banner Right After Recording Payment */}
       {lastReceipt && (
         <div
           className="alert alert-success"
@@ -283,7 +281,6 @@ export default function KhataTab({
         </div>
       )}
 
-      {/* Search & Filter Toolbar */}
       <div className="card-box" style={{ padding: '14px 16px', marginBottom: '16px' }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
           <input
@@ -327,7 +324,6 @@ export default function KhataTab({
         </div>
       </div>
 
-      {/* Customer Khata List */}
       {visibleAccounts.length === 0 ? (
         <div className="card-box" style={{ padding: '32px', textAlign: 'center', color: 'var(--text-muted)' }}>
           {filterMode === 'due'
@@ -384,6 +380,16 @@ export default function KhataTab({
                         >
                           + Receive Payment
                         </button>
+                        {onOpenQr && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => onOpenQr(acc.totalDue, `Udhaar ${acc.name}`)}
+                            title="Generate fixed-amount UPI QR for this balance"
+                          >
+                            QR
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="btn btn-secondary btn-sm"
@@ -404,7 +410,6 @@ export default function KhataTab({
                   </div>
                 </div>
 
-                {/* Expanded Bills + Payment History */}
                 {isOpen && (
                   <div
                     style={{
@@ -479,7 +484,6 @@ export default function KhataTab({
         </div>
       )}
 
-      {/* Receive Payment Modal */}
       {payModalCustomer && (
         <div
           style={{
@@ -565,7 +569,7 @@ export default function KhataTab({
                 <label>Note (optional)</label>
                 <input
                   className="input-control"
-                  placeholder="e.g., Paid by son at shop counter"
+                  placeholder="e.g., Paid at shop counter"
                   value={payNote}
                   onChange={(e) => setPayNote(e.target.value)}
                 />
