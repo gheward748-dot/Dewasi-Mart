@@ -138,6 +138,47 @@ export const dataService = {
     return this.getOrders();
   },
 
+  async updateOrderDetails(orderId, fields) {
+    await updateDoc(doc(db, 'orders', orderId), fields);
+    return this.getOrders();
+  },
+
+  async createCounterBill(billPayload, deductStock = true) {
+    const billId = `DM-BILL-${Math.floor(1000 + Math.random() * 9000)}`;
+    const newOrder = {
+      ...billPayload,
+      id: billId,
+      userId: null,
+      source: 'Shop Counter',
+      createdAt: new Date().toISOString(),
+    };
+    await setDoc(doc(db, 'orders', billId), newOrder);
+
+    if (deductStock) {
+      const snap = await getDocs(collection(db, 'products'));
+      const batch = writeBatch(db);
+      let hasStockChanges = false;
+      snap.docs.forEach((d) => {
+        const prod = d.data();
+        const sold = (billPayload.items || [])
+          .filter((i) => i.productId === d.id)
+          .reduce((sum, i) => sum + Number(i.quantity || 0), 0);
+        if (sold > 0) {
+          hasStockChanges = true;
+          batch.update(doc(db, 'products', d.id), {
+            stock: Math.max(0, Number(prod.stock || 0) - sold),
+          });
+        }
+      });
+      if (hasStockChanges) {
+        await batch.commit();
+      }
+    }
+
+    const [orders, products] = await Promise.all([this.getOrders(), this.getProducts()]);
+    return { newOrder, orders, products };
+  },
+
   async deleteOrder(orderId) {
     await deleteDoc(doc(db, 'orders', orderId));
     return this.getOrders();
