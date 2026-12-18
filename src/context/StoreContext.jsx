@@ -21,6 +21,14 @@ export const formatINR = (amount) =>
 export const FREE_DELIVERY_THRESHOLD = 1999;
 export const DEMO_DELIVERY_CHARGE = 99;
 
+const EMPTY_PROFILE = {
+  name: '',
+  phone: '',
+  address: '',
+  village: '',
+  pincode: '',
+};
+
 export const phoneToAuthEmail = (phone) => `${phone.trim()}@customer.dewasimart.local`;
 export const authEmailToPhone = (email = '') =>
   email.endsWith('@customer.dewasimart.local')
@@ -119,28 +127,34 @@ export function StoreProvider({ children }) {
   };
 
   const loadCustomerCloudData = async (user) => {
+    const phoneFromAuth = authEmailToPhone(user.email || '');
+    let cloudProfile = null;
+    let cloudOrders = [];
+
     try {
-      const [cloudProfile, cloudOrders] = await Promise.all([
-        dataService.getCustomerProfileCloud(user.uid),
-        dataService.getCustomerOrders(user.uid),
-      ]);
-
-      const phoneFromAuth = authEmailToPhone(user.email || '');
-      const localProfile = dataService.loadCustomerProfile();
-      const mergedProfile = {
-        name: cloudProfile?.name || localProfile.name || user.displayName || '',
-        phone: cloudProfile?.phone || localProfile.phone || phoneFromAuth || '',
-        address: cloudProfile?.address || localProfile.address || '',
-        village: cloudProfile?.village || localProfile.village || '',
-        pincode: cloudProfile?.pincode || localProfile.pincode || '',
-      };
-
-      setCustomerProfile(mergedProfile);
-      dataService.saveCustomerProfile(mergedProfile);
-      setOrders(cloudOrders);
+      cloudProfile = await dataService.getCustomerProfileCloud(user.uid);
     } catch (err) {
-      console.error('Customer cloud data error:', err);
+      console.error('Customer profile cloud error:', err);
     }
+
+    try {
+      cloudOrders = await dataService.getCustomerOrders(user.uid);
+    } catch (err) {
+      console.error('Customer orders cloud error:', err);
+      showToast('Could not sync cloud orders. Please check Firestore Rules.');
+    }
+
+    const nextProfile = {
+      name: cloudProfile?.name || user.displayName || '',
+      phone: cloudProfile?.phone || phoneFromAuth || '',
+      address: cloudProfile?.address || '',
+      village: cloudProfile?.village || '',
+      pincode: cloudProfile?.pincode || '',
+    };
+
+    setCustomerProfile(nextProfile);
+    dataService.saveCustomerProfile(nextProfile);
+    setOrders(cloudOrders);
   };
 
   useEffect(() => {
@@ -163,6 +177,7 @@ export function StoreProvider({ children }) {
       } else {
         setAdminOrders([]);
         setOrders(dataService.loadMyOrders());
+        setCustomerProfile(dataService.loadCustomerProfile());
       }
       setAuthLoading(false);
     });
@@ -268,7 +283,6 @@ export function StoreProvider({ children }) {
     setLastOrder(null);
   };
 
-  // Customer Authentication Actions
   const loginWithGoogle = async () => {
     const cred = await signInWithPopup(auth, googleProvider);
     showToast(`Welcome, ${cred.user.displayName || 'Customer'}!`);
@@ -299,6 +313,10 @@ export function StoreProvider({ children }) {
 
   const logoutCustomer = async () => {
     await signOut(auth);
+    dataService.clearLocalCustomerData();
+    setOrders([]);
+    setCustomerProfile(EMPTY_PROFILE);
+    setLastOrder(null);
     showToast('Signed out');
   };
 
