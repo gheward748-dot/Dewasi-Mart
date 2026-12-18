@@ -383,6 +383,12 @@ export function StoreProvider({ children }) {
     showToast(`Bill ${orderId} updated`);
   };
 
+  const recordKhataPaymentsAdmin = async (billUpdates) => {
+    const updated = await dataService.recordBillPayments(billUpdates);
+    setAdminOrders(updated);
+    showToast('Payment recorded to Khata!');
+  };
+
   const createCounterBillAdmin = async (billPayload, deductStock = true) => {
     const { newOrder, orders: updatedOrders, products: updatedProducts } =
       await dataService.createCounterBill(billPayload, deductStock);
@@ -447,6 +453,7 @@ export function StoreProvider({ children }) {
     deleteProductAdmin,
     updateOrderStatusAdmin,
     updateOrderDetailsAdmin,
+    recordKhataPaymentsAdmin,
     createCounterBillAdmin,
     deleteOrderAdmin,
     resetCatalogAdmin,
