@@ -138,6 +138,11 @@ export const dataService = {
     return this.getOrders();
   },
 
+  async deleteOrder(orderId) {
+    await deleteDoc(doc(db, 'orders', orderId));
+    return this.getOrders();
+  },
+
   loadMyOrders() {
     return readStorage(KEYS.MY_ORDERS, []);
   },
