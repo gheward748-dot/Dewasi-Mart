@@ -4,6 +4,7 @@ import { CloseIcon } from './Icons';
 
 export default function CounterBillModal({
   products,
+  orders = [],
   onClose,
   onCreateBill,
   showToast,
@@ -19,7 +20,6 @@ export default function CounterBillModal({
   const [billItems, setBillItems] = useState([]);
   const [activeRowIdx, setActiveRowIdx] = useState(-1);
 
-  // Custom item entry
   const [customName, setCustomName] = useState('');
   const [customUnit, setCustomUnit] = useState('1 Piece');
   const [customPrice, setCustomPrice] = useState('');
@@ -28,7 +28,7 @@ export default function CounterBillModal({
   const [discount, setDiscount] = useState('0');
   const [deliveryFee, setDeliveryFee] = useState('0');
   const [paymentMethod, setPaymentMethod] = useState('Cash');
-  const [paidMode, setPaidMode] = useState('full'); // 'full' | 'partial' | 'udhaar'
+  const [paidMode, setPaidMode] = useState('full');
   const [customPaid, setCustomPaid] = useState('');
   const [status, setStatus] = useState('Delivered');
   const [deductStock, setDeductStock] = useState(true);
@@ -39,6 +39,52 @@ export default function CounterBillModal({
   const searchInputRef = useRef(null);
   const qtyRefs = useRef({});
   const submitRef = useRef(null);
+
+  // Extract past customers for 1-click auto-fill
+  const knownCustomers = useMemo(() => {
+    const map = {};
+    orders.forEach((o) => {
+      const c = o.customer;
+      if (!c || !c.name || c.name === 'Walk-in Customer') return;
+      const digits = String(c.phone || '').replace(/\D/g, '');
+      const key = digits.length >= 10 ? digits.slice(-10) : c.name.trim().toLowerCase();
+      if (!map[key]) {
+        map[key] = {
+          name: c.name.trim(),
+          phone: digits.length >= 10 ? digits.slice(-10) : '',
+          address: c.address || '',
+          village: c.village || 'Jojawar',
+          pincode: c.pincode || '306022',
+        };
+      }
+    });
+    return Object.values(map);
+  }, [orders]);
+
+  const matchingCustomers = useMemo(() => {
+    const nq = custName.trim().toLowerCase();
+    const pq = custPhone.trim();
+    if (nq.length < 2 && pq.length < 3) return [];
+    return knownCustomers
+      .filter((c) => {
+        if (nq.length >= 2 && c.name.toLowerCase() === nq && (!pq || c.phone === pq)) {
+          return false; // Already filled
+        }
+        const nMatch = nq.length >= 2 && c.name.toLowerCase().includes(nq);
+        const pMatch = pq.length >= 3 && c.phone.includes(pq);
+        return nMatch || pMatch;
+      })
+      .slice(0, 4);
+  }, [knownCustomers, custName, custPhone]);
+
+  const pickCustomer = (c) => {
+    setCustName(c.name);
+    setCustPhone(c.phone);
+    setCustAddress(c.address);
+    setCustVillage(c.village || 'Jojawar');
+    setCustPincode(c.pincode || '306022');
+    searchInputRef.current?.focus();
+  };
 
   const matchingCatalog = useMemo(() => {
     const q = itemSearch.trim().toLowerCase();
@@ -199,7 +245,6 @@ export default function CounterBillModal({
 
   submitRef.current = submitBill;
 
-  // Vyapar-style global shortcuts: F2 = focus Qty, Ctrl+Enter = save bill
   useEffect(() => {
     const onKeyDown = (e) => {
       if (e.key === 'F2') {
@@ -273,7 +318,6 @@ export default function CounterBillModal({
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header + Keyboard Shortcut Bar */}
         <div
           style={{
             display: 'flex',
@@ -305,20 +349,20 @@ export default function CounterBillModal({
           </div>
         )}
 
-        {/* Compact Customer Row */}
+        {/* Compact Customer Row + Returning Customer Auto-Fill */}
         <div
           style={{
             display: 'grid',
             gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
             gap: '10px',
-            marginBottom: '14px',
+            marginBottom: matchingCustomers.length > 0 ? '8px' : '14px',
           }}
         >
           <div className="form-field">
             <label>Customer Name</label>
             <input
               className="input-control"
-              placeholder="Walk-in Customer"
+              placeholder="Walk-in or type regular name"
               value={custName}
               onChange={(e) => setCustName(e.target.value)}
             />
@@ -352,6 +396,25 @@ export default function CounterBillModal({
             />
           </div>
         </div>
+
+        {matchingCustomers.length > 0 && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginBottom: '14px' }}>
+            <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600 }}>
+              Returning Customer:
+            </span>
+            {matchingCustomers.map((c) => (
+              <button
+                key={`${c.name}-${c.phone}`}
+                type="button"
+                className="btn btn-secondary btn-sm"
+                style={{ fontSize: '0.78rem', borderColor: 'var(--green)' }}
+                onClick={() => pickCustomer(c)}
+              >
+                {c.name} {c.phone ? `(${c.phone})` : ''} &bull; {c.village}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Fast Item Search Box */}
         <div
@@ -680,7 +743,6 @@ export default function CounterBillModal({
           </div>
         </div>
 
-        {/* Footer */}
         <div
           style={{
             display: 'flex',
