@@ -377,6 +377,12 @@ export function StoreProvider({ children }) {
     showToast(`Order ${orderId} marked as ${status}`);
   };
 
+  const deleteOrderAdmin = async (orderId) => {
+    const updated = await dataService.deleteOrder(orderId);
+    setAdminOrders(updated);
+    showToast(`Order ${orderId} deleted`);
+  };
+
   const resetCatalogAdmin = async () => {
     const fresh = await dataService.resetDemoCatalog();
     setProducts(fresh);
@@ -425,6 +431,7 @@ export function StoreProvider({ children }) {
     saveProductAdmin,
     deleteProductAdmin,
     updateOrderStatusAdmin,
+    deleteOrderAdmin,
     resetCatalogAdmin,
     showToast,
   };
