@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { STORE_CONTACT_PLACEHOLDERS } from '../data/demoData';
 import { formatINR } from '../context/StoreContext';
 import {
@@ -6,6 +6,7 @@ import {
   numberToIndianWords,
   shareBillPdf,
 } from '../services/billPdf';
+import { generateQrDataUrl, getOrderQrDetails } from '../services/upiQr';
 import { CloseIcon } from './Icons';
 
 function escapeHtml(str = '') {
@@ -28,6 +29,7 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
   const [notes, setNotes] = useState(order.notes || '');
   const [saving, setSaving] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState('');
 
   const liveOrder = useMemo(() => {
     const subtotal = Number(order.subtotal) || 0;
@@ -46,6 +48,20 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
       notes: notes.trim(),
     };
   }, [order, discount, deliveryFee, paymentMethod, paidAmount, notes]);
+
+  const qrDetails = useMemo(() => getOrderQrDetails(liveOrder), [liveOrder]);
+
+  useEffect(() => {
+    let active = true;
+    generateQrDataUrl(qrDetails.upiUrl, 160)
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch((err) => console.error('Bill QR error:', err));
+    return () => {
+      active = false;
+    };
+  }, [qrDetails.upiUrl]);
 
   const balanceDue =
     liveOrder.paidAmount !== null
@@ -68,6 +84,24 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
     }
   };
 
+  const handleMarkFullPaid = async (mode) => {
+    setPaymentMethod(mode);
+    setPaidAmount(String(liveOrder.total));
+    setSaving(true);
+    try {
+      await onSaveUpdates(order.id, {
+        discount: liveOrder.discount,
+        deliveryFee: liveOrder.deliveryFee,
+        total: liveOrder.total,
+        paymentMethod: mode,
+        paidAmount: liveOrder.total,
+        notes: notes.trim(),
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSharePdf = async () => {
     setSharing(true);
     try {
@@ -78,7 +112,7 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
   };
 
   const handlePrint = () => {
-    const win = window.open('', '_blank', 'width=780,height=840');
+    const win = window.open('', '_blank', 'width=780,height=860');
     if (!win) {
       showToast('Please allow popups to print the bill.');
       return;
@@ -112,9 +146,10 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
           th, td { border: 1px solid #d1d9d4; padding: 8px 10px; text-align: left; }
           th { background: #f1f5f2; }
           .bottom { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; }
+          .qrbox { display: flex; gap: 10px; align-items: center; margin-top: 12px; padding: 8px; border: 1px solid #15803d; border-radius: 6px; background: #f8faf9; }
           .totals { text-align: right; font-size: 13px; min-width: 220px; }
           .totals strong { font-size: 17px; color: #15803d; }
-          .sig { margin-top: 38px; display: flex; justify-content: space-between; font-size: 12px; border-top: 1px solid #e2e8e4; padding-top: 12px; }
+          .sig { margin-top: 34px; display: flex; justify-content: space-between; font-size: 12px; border-top: 1px solid #e2e8e4; padding-top: 12px; }
           @media print { .no-print { display: none; } }
         </style>
       </head>
@@ -158,10 +193,22 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
         </table>
 
         <div class="bottom">
-          <div style="font-size:12px;max-width:340px;">
+          <div style="font-size:12px;max-width:360px;">
             <strong>Amount in Words:</strong><br/>
             ${escapeHtml(numberToIndianWords(liveOrder.total))}
-            ${liveOrder.notes ? `<div style="margin-top:8px;"><strong>Notes:</strong> ${escapeHtml(liveOrder.notes)}</div>` : ''}
+            ${liveOrder.notes ? `<div style="margin-top:6px;"><strong>Notes:</strong> ${escapeHtml(liveOrder.notes)}</div>` : ''}
+            ${
+              qrDataUrl
+                ? `<div class="qrbox">
+                    <img src="${qrDataUrl}" style="width:76px;height:76px;" />
+                    <div style="font-size:11px;">
+                      <strong style="color:#15803d;">SCAN &amp; PAY VIA UPI</strong><br/>
+                      <strong>${escapeHtml(qrDetails.label)}</strong><br/>
+                      UPI ID: ${escapeHtml(qrDetails.upiId)}
+                    </div>
+                  </div>`
+                : ''
+            }
           </div>
           <div class="totals">
             <div>Subtotal: ${escapeHtml(formatINR(liveOrder.subtotal))}</div>
@@ -332,19 +379,41 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
           </table>
         </div>
 
-        {/* Shop Billing Adjustments */}
+        {/* Shop Billing Adjustments + Live UPI QR */}
         <div
           style={{
             background: 'var(--surface)',
             border: '1px solid var(--border)',
             borderRadius: 'var(--radius-sm)',
             padding: '14px',
-            marginBottom: '14px',
           }}
         >
-          <strong style={{ fontSize: '0.9rem', display: 'block', marginBottom: '10px' }}>
-            Shop Billing Adjustments (Included in PDF &amp; Print)
-          </strong>
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
+            <strong style={{ fontSize: '0.9rem' }}>
+              Shop Billing Adjustments (Auto-Updates UPI QR &amp; PDF)
+            </strong>
+            {balanceDue > 0 && (
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={saving}
+                  onClick={() => handleMarkFullPaid('Cash')}
+                >
+                  Mark Full Paid (Cash)
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={saving}
+                  onClick={() => handleMarkFullPaid('UPI / PhonePe / GPay')}
+                >
+                  Mark Full Paid (UPI)
+                </button>
+              </div>
+            )}
+          </div>
+
           <div className="form-grid">
             <div className="form-field">
               <label>Discount (₹)</label>
@@ -409,15 +478,37 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
               flexWrap: 'wrap',
               justifyContent: 'space-between',
               alignItems: 'center',
-              gap: '12px',
+              gap: '14px',
               marginTop: '14px',
               paddingTop: '12px',
               borderTop: '1px solid var(--border)',
             }}
           >
-            <div style={{ fontSize: '0.84rem', color: 'var(--text-muted)', maxWidth: '380px' }}>
-              <strong>In Words:</strong> {numberToIndianWords(liveOrder.total)}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '10px',
+                background: '#ffffff',
+                border: '1px solid var(--green-border)',
+                borderRadius: '8px',
+                padding: '8px 12px',
+              }}
+            >
+              {qrDataUrl && (
+                <img
+                  src={qrDataUrl}
+                  alt="UPI QR"
+                  style={{ width: '74px', height: '74px', display: 'block' }}
+                />
+              )}
+              <div style={{ fontSize: '0.8rem' }}>
+                <strong style={{ color: 'var(--green-dark)' }}>Scan &amp; Pay (UPI)</strong>
+                <div style={{ fontWeight: 700 }}>{qrDetails.label}</div>
+                <div style={{ color: 'var(--text-muted)' }}>{qrDetails.upiId}</div>
+              </div>
             </div>
+
             <div style={{ textAlign: 'right', fontSize: '0.92rem' }}>
               <div>
                 Total Payable:{' '}
@@ -436,6 +527,9 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
                   Paid: {formatINR(liveOrder.paidAmount)} | Balance Due: {formatINR(balanceDue)}
                 </div>
               )}
+              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                {numberToIndianWords(liveOrder.total)}
+              </div>
             </div>
           </div>
 
