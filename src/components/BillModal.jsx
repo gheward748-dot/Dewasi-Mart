@@ -1,0 +1,456 @@
+import React, { useMemo, useState } from 'react';
+import { STORE_CONTACT_PLACEHOLDERS } from '../data/demoData';
+import { formatINR } from '../context/StoreContext';
+import {
+  downloadBillPdf,
+  numberToIndianWords,
+  shareBillPdf,
+} from '../services/billPdf';
+import { CloseIcon } from './Icons';
+
+function escapeHtml(str = '') {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export default function BillModal({ order, onClose, onSaveUpdates, showToast }) {
+  const [discount, setDiscount] = useState(String(order.discount ?? 0));
+  const [deliveryFee, setDeliveryFee] = useState(String(order.deliveryFee ?? 0));
+  const [paymentMethod, setPaymentMethod] = useState(order.paymentMethod || 'Cash');
+  const [paidAmount, setPaidAmount] = useState(
+    order.paidAmount !== undefined && order.paidAmount !== null
+      ? String(order.paidAmount)
+      : String(order.total ?? 0)
+  );
+  const [notes, setNotes] = useState(order.notes || '');
+  const [saving, setSaving] = useState(false);
+  const [sharing, setSharing] = useState(false);
+
+  const liveOrder = useMemo(() => {
+    const subtotal = Number(order.subtotal) || 0;
+    const discountNum = Math.max(0, Number(discount) || 0);
+    const deliveryNum = Math.max(0, Number(deliveryFee) || 0);
+    const total = Math.max(1, subtotal - discountNum + deliveryNum);
+    const paidNum = paidAmount === '' ? null : Math.max(0, Number(paidAmount) || 0);
+    return {
+      ...order,
+      subtotal,
+      discount: discountNum,
+      deliveryFee: deliveryNum,
+      total,
+      paymentMethod,
+      paidAmount: paidNum,
+      notes: notes.trim(),
+    };
+  }, [order, discount, deliveryFee, paymentMethod, paidAmount, notes]);
+
+  const balanceDue =
+    liveOrder.paidAmount !== null
+      ? Math.max(0, liveOrder.total - liveOrder.paidAmount)
+      : 0;
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      await onSaveUpdates(order.id, {
+        discount: liveOrder.discount,
+        deliveryFee: liveOrder.deliveryFee,
+        total: liveOrder.total,
+        paymentMethod: liveOrder.paymentMethod,
+        paidAmount: liveOrder.paidAmount,
+        notes: liveOrder.notes,
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSharePdf = async () => {
+    setSharing(true);
+    try {
+      await shareBillPdf(liveOrder, showToast);
+    } finally {
+      setSharing(false);
+    }
+  };
+
+  const handlePrint = () => {
+    const win = window.open('', '_blank', 'width=780,height=840');
+    if (!win) {
+      showToast('Please allow popups to print the bill.');
+      return;
+    }
+
+    const rowsHtml = (liveOrder.items || [])
+      .map(
+        (item, idx) => `
+          <tr>
+            <td>${idx + 1}</td>
+            <td>${escapeHtml(item.name)}<br/><small>${escapeHtml(item.unit)}</small></td>
+            <td>${Number(item.quantity)}</td>
+            <td>${escapeHtml(formatINR(item.price))}</td>
+            <td>${escapeHtml(formatINR(item.price * item.quantity))}</td>
+          </tr>
+        `
+      )
+      .join('');
+
+    win.document.write(`
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <title>Bill ${escapeHtml(liveOrder.id)} - DEWASI MART</title>
+        <style>
+          body { font-family: Arial, sans-serif; padding: 24px; color: #1b201d; max-width: 740px; margin: auto; }
+          .head { border-bottom: 2px solid #15803d; padding-bottom: 12px; margin-bottom: 16px; display: flex; justify-content: space-between; gap: 12px; }
+          .head h1 { margin: 0; font-size: 22px; color: #15803d; }
+          .meta { display: flex; justify-content: space-between; gap: 16px; margin-bottom: 18px; font-size: 13px; background: #f8faf9; padding: 12px; border: 1px solid #e2e8e4; border-radius: 6px; }
+          table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 16px; }
+          th, td { border: 1px solid #d1d9d4; padding: 8px 10px; text-align: left; }
+          th { background: #f1f5f2; }
+          .bottom { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; }
+          .totals { text-align: right; font-size: 13px; min-width: 220px; }
+          .totals strong { font-size: 17px; color: #15803d; }
+          .sig { margin-top: 38px; display: flex; justify-content: space-between; font-size: 12px; border-top: 1px solid #e2e8e4; padding-top: 12px; }
+          @media print { .no-print { display: none; } }
+        </style>
+      </head>
+      <body>
+        <div class="head">
+          <div>
+            <h1>DEWASI MART</h1>
+            <div style="font-size:12px;color:#5a655f;">${escapeHtml(STORE_CONTACT_PLACEHOLDERS.address)}</div>
+            <div style="font-size:12px;color:#5a655f;">Phone / WhatsApp: +91 ${escapeHtml(STORE_CONTACT_PLACEHOLDERS.phone)} | ${escapeHtml(STORE_CONTACT_PLACEHOLDERS.email)}</div>
+          </div>
+          <div style="text-align:right;font-size:13px;">
+            <strong>RETAIL BILL</strong><br/>
+            Bill No: ${escapeHtml(liveOrder.id)}<br/>
+            Date: ${escapeHtml(new Date(liveOrder.createdAt).toLocaleString('en-IN'))}
+          </div>
+        </div>
+
+        <div class="meta">
+          <div>
+            <strong>Customer:</strong> ${escapeHtml(liveOrder.customer?.name)}<br/>
+            <strong>Phone:</strong> ${escapeHtml(liveOrder.customer?.phone || '-')}<br/>
+            <strong>Address:</strong> ${escapeHtml(liveOrder.customer?.address || '')}, ${escapeHtml(liveOrder.customer?.village || '')} ${liveOrder.customer?.pincode ? '- ' + escapeHtml(liveOrder.customer.pincode) : ''}
+          </div>
+          <div style="text-align:right;">
+            <strong>Payment:</strong> ${escapeHtml(liveOrder.paymentMethod)}<br/>
+            <strong>Status:</strong> ${escapeHtml(liveOrder.status)}
+          </div>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Item Description</th>
+              <th>Qty</th>
+              <th>Rate</th>
+              <th>Amount</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+
+        <div class="bottom">
+          <div style="font-size:12px;max-width:340px;">
+            <strong>Amount in Words:</strong><br/>
+            ${escapeHtml(numberToIndianWords(liveOrder.total))}
+            ${liveOrder.notes ? `<div style="margin-top:8px;"><strong>Notes:</strong> ${escapeHtml(liveOrder.notes)}</div>` : ''}
+          </div>
+          <div class="totals">
+            <div>Subtotal: ${escapeHtml(formatINR(liveOrder.subtotal))}</div>
+            ${liveOrder.discount > 0 ? `<div style="color:#15803d;">Discount: - ${escapeHtml(formatINR(liveOrder.discount))}</div>` : ''}
+            <div>Delivery: ${liveOrder.deliveryFee === 0 ? 'FREE' : escapeHtml(formatINR(liveOrder.deliveryFee))}</div>
+            <div style="margin-top:6px;"><strong>Total: ${escapeHtml(formatINR(liveOrder.total))}</strong></div>
+            ${liveOrder.paidAmount !== null ? `<div>Paid: ${escapeHtml(formatINR(liveOrder.paidAmount))}</div>` : ''}
+            ${liveOrder.paidAmount !== null ? `<div style="font-weight:bold;color:${balanceDue > 0 ? '#b91c1c' : '#15803d'};">Balance Due: ${escapeHtml(formatINR(balanceDue))}</div>` : ''}
+          </div>
+        </div>
+
+        <div class="sig">
+          <span>Thank you for shopping at DEWASI MART, Jojawar!</span>
+          <strong>For DEWASI MART (Authorised Signatory)</strong>
+        </div>
+
+        <div class="no-print" style="margin-top:22px;text-align:center;">
+          <button onclick="window.print()" style="background:#15803d;color:#fff;border:none;padding:10px 20px;border-radius:6px;font-weight:bold;cursor:pointer;">Print Bill</button>
+        </div>
+      </body>
+      </html>
+    `);
+    win.document.close();
+  };
+
+  return (
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        background: 'rgba(16, 24, 20, 0.55)',
+        zIndex: 70,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '14px',
+      }}
+      onClick={onClose}
+    >
+      <div
+        className="card-box"
+        style={{
+          width: '100%',
+          maxWidth: '780px',
+          maxHeight: '92vh',
+          overflowY: 'auto',
+          padding: '22px',
+          boxShadow: 'var(--shadow-lg)',
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Top Action Bar */}
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '10px',
+            paddingBottom: '14px',
+            borderBottom: '1px solid var(--border)',
+            marginBottom: '16px',
+          }}
+        >
+          <div>
+            <h2 style={{ fontSize: '1.2rem' }}>Bill &amp; PDF &mdash; {liveOrder.id}</h2>
+            <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+              {new Date(liveOrder.createdAt).toLocaleString('en-IN')}
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={handleSharePdf}
+              disabled={sharing}
+            >
+              {sharing ? 'Preparing PDF...' : 'Share PDF (WhatsApp)'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                downloadBillPdf(liveOrder);
+                showToast('PDF Bill downloaded!');
+              }}
+            >
+              Download PDF
+            </button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={handlePrint}>
+              Print
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={onClose}
+              aria-label="Close bill"
+            >
+              <CloseIcon size={18} />
+            </button>
+          </div>
+        </div>
+
+        {/* Bill Customer Info */}
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            justifyContent: 'space-between',
+            gap: '12px',
+            background: 'var(--surface)',
+            border: '1px solid var(--border)',
+            borderRadius: 'var(--radius-sm)',
+            padding: '12px 14px',
+            marginBottom: '16px',
+            fontSize: '0.88rem',
+          }}
+        >
+          <div>
+            <strong>Customer:</strong> {liveOrder.customer?.name || 'Walk-in Customer'}
+            <br />
+            <strong>Phone:</strong> {liveOrder.customer?.phone || '-'}
+            <br />
+            <strong>Address:</strong> {liveOrder.customer?.address || '-'}{' '}
+            {liveOrder.customer?.village ? `, ${liveOrder.customer.village}` : ''}{' '}
+            {liveOrder.customer?.pincode ? `- ${liveOrder.customer.pincode}` : ''}
+          </div>
+          <div style={{ textAlign: 'right' }}>
+            <strong>Mode:</strong> {liveOrder.paymentMethod}
+            <br />
+            <strong>Status:</strong> {liveOrder.status}
+          </div>
+        </div>
+
+        {/* Items Table */}
+        <div className="table-wrap" style={{ marginBottom: '16px' }}>
+          <table className="data-table" style={{ minWidth: '500px' }}>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Item</th>
+                <th>Qty</th>
+                <th>Rate</th>
+                <th>Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(liveOrder.items || []).map((item, idx) => (
+                <tr key={`${item.productId}-${idx}`}>
+                  <td>{idx + 1}</td>
+                  <td>
+                    <strong>{item.name}</strong>
+                    {item.unit && (
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                        {item.unit}
+                      </div>
+                    )}
+                  </td>
+                  <td>{item.quantity}</td>
+                  <td>{formatINR(item.price)}</td>
+                  <td>
+                    <strong>{formatINR(item.price * item.quantity)}</strong>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Shop Billing Adjustments */}
+        <div
+          style={{
+            background: 'var(--surface)',
+            border: '1px solid var(--border)',
+            borderRadius: 'var(--radius-sm)',
+            padding: '14px',
+            marginBottom: '14px',
+          }}
+        >
+          <strong style={{ fontSize: '0.9rem', display: 'block', marginBottom: '10px' }}>
+            Shop Billing Adjustments (Included in PDF &amp; Print)
+          </strong>
+          <div className="form-grid">
+            <div className="form-field">
+              <label>Discount (₹)</label>
+              <input
+                type="number"
+                min="0"
+                className="input-control"
+                value={discount}
+                onChange={(e) => setDiscount(e.target.value)}
+              />
+            </div>
+            <div className="form-field">
+              <label>Delivery / Transport (₹)</label>
+              <input
+                type="number"
+                min="0"
+                className="input-control"
+                value={deliveryFee}
+                onChange={(e) => setDeliveryFee(e.target.value)}
+              />
+            </div>
+            <div className="form-field">
+              <label>Payment Mode</label>
+              <select
+                className="select-control"
+                value={paymentMethod}
+                onChange={(e) => setPaymentMethod(e.target.value)}
+              >
+                <option value="Cash">Cash</option>
+                <option value="UPI / PhonePe / GPay">UPI / PhonePe / GPay</option>
+                <option value="Cash on Delivery">Cash on Delivery</option>
+                <option value="WhatsApp Order">WhatsApp Order</option>
+                <option value="Udhaar / Credit">Udhaar / Credit</option>
+                <option value="Bank Transfer">Bank Transfer</option>
+              </select>
+            </div>
+            <div className="form-field">
+              <label>Amount Paid (₹)</label>
+              <input
+                type="number"
+                min="0"
+                className="input-control"
+                placeholder="Leave blank if unpaid"
+                value={paidAmount}
+                onChange={(e) => setPaidAmount(e.target.value)}
+              />
+            </div>
+            <div className="form-field full">
+              <label>Bill Remarks / Notes (optional)</label>
+              <input
+                className="input-control"
+                placeholder="e.g., Material loaded in tempo, Balance due in 7 days"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '12px',
+              marginTop: '14px',
+              paddingTop: '12px',
+              borderTop: '1px solid var(--border)',
+            }}
+          >
+            <div style={{ fontSize: '0.84rem', color: 'var(--text-muted)', maxWidth: '380px' }}>
+              <strong>In Words:</strong> {numberToIndianWords(liveOrder.total)}
+            </div>
+            <div style={{ textAlign: 'right', fontSize: '0.92rem' }}>
+              <div>
+                Total Payable:{' '}
+                <strong style={{ fontSize: '1.15rem', color: 'var(--green-dark)' }}>
+                  {formatINR(liveOrder.total)}
+                </strong>
+              </div>
+              {liveOrder.paidAmount !== null && (
+                <div
+                  style={{
+                    fontSize: '0.85rem',
+                    fontWeight: 700,
+                    color: balanceDue > 0 ? 'var(--danger)' : 'var(--green-dark)',
+                  }}
+                >
+                  Paid: {formatINR(liveOrder.paidAmount)} | Balance Due: {formatINR(balanceDue)}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '12px' }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={handleSave}
+              disabled={saving}
+            >
+              {saving ? 'Saving Bill...' : 'Save Bill Adjustments to Cloud'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
