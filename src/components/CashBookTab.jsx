@@ -18,21 +18,19 @@ export default function CashBookTab({
   requireOwnerAuth,
   showToast,
 }) {
-  const [subTab, setSubTab] = useState('cashbook'); // 'cashbook' | 'purchases' | 'returns'
-  const [dateFilter, setDateFilter] = useState(''); // '' = All dates, or YYYY-MM-DD
-  const [modeFilter, setModeFilter] = useState('All'); // 'All' | 'Cash' | 'UPI / Bank'
+  const [subTab, setSubTab] = useState('cashbook');
+  const [dateFilter, setDateFilter] = useState('');
+  const [modeFilter, setModeFilter] = useState('All');
   const [showReturnModal, setShowReturnModal] = useState(false);
 
-  // Manual Cash Book / Expense Form
   const [showExpForm, setShowExpForm] = useState(false);
-  const [expType, setExpType] = useState('Expense'); // 'Expense' | 'Cash In' | 'Bank Deposit' | 'Owner Drawing'
+  const [expType, setExpType] = useState('Expense');
   const [expCategory, setExpCategory] = useState('Shop Expense');
   const [expMode, setExpMode] = useState('Cash');
   const [expAmount, setExpAmount] = useState('');
   const [expNote, setExpNote] = useState('');
   const [savingExp, setSavingExp] = useState(false);
 
-  // Supplier Purchase Form
   const [showPurForm, setShowPurForm] = useState(false);
   const [supplierName, setSupplierName] = useState('');
   const [supplierInvoice, setSupplierInvoice] = useState('');
@@ -49,36 +47,92 @@ export default function CashBookTab({
     return s.includes('upi') || s.includes('bank') || s.includes('gpay') || s.includes('phonepe');
   };
 
-  // Build unified Cash Book ledger from Sales, Khata Payments, Purchases, Returns, and Manual Entries
   const cashEntries = useMemo(() => {
     const list = [];
 
     orders.forEach((o) => {
       if (o.status === 'Cancelled') return;
-      const hasPaidField =
-        o.paidAmount !== undefined && o.paidAmount !== null && o.paidAmount !== '';
-      const totalPaid = hasPaidField ? Math.max(0, Number(o.paidAmount) || 0) : 0;
-      const historySum = (o.paymentHistory || []).reduce(
-        (s, p) => s + (Number(p.amount) || 0),
-        0
-      );
-      const initialPaid = Math.max(0, totalPaid - historySum);
-
-      if (initialPaid > 0) {
-        list.push({
-          id: `CB-ORD-${o.id}`,
-          date: o.createdAt,
-          ref: o.id,
-          category: 'Sales Inflow',
-          particulars: `Bill Payment — ${o.customer?.name || 'Customer'}`,
-          mode: isBankMode(o.paymentMethod) ? 'UPI / Bank' : 'Cash',
-          inflow: initialPaid,
-          outflow: 0,
-        });
+      const hasSplit = o.cashPaid !== undefined || o.upiPaid !== undefined;
+      if (hasSplit) {
+        const cAmt = Math.max(0, Number(o.cashPaid) || 0);
+        const uAmt = Math.max(0, Number(o.upiPaid) || 0);
+        if (cAmt > 0) {
+          list.push({
+            id: `CB-ORD-C-${o.id}`,
+            date: o.createdAt,
+            ref: o.id,
+            category: 'Sales Inflow',
+            particulars: `Bill Cash — ${o.customer?.name || 'Customer'}`,
+            mode: 'Cash',
+            inflow: cAmt,
+            outflow: 0,
+          });
+        }
+        if (uAmt > 0) {
+          list.push({
+            id: `CB-ORD-U-${o.id}`,
+            date: o.createdAt,
+            ref: o.id,
+            category: 'Sales Inflow',
+            particulars: `Bill UPI/Bank — ${o.customer?.name || 'Customer'}`,
+            mode: 'UPI / Bank',
+            inflow: uAmt,
+            outflow: 0,
+          });
+        }
+      } else {
+        const hasPaidField =
+          o.paidAmount !== undefined && o.paidAmount !== null && o.paidAmount !== '';
+        const totalPaid = hasPaidField ? Math.max(0, Number(o.paidAmount) || 0) : 0;
+        const historySum = (o.paymentHistory || []).reduce(
+          (s, p) => s + (Number(p.amount) || 0),
+          0
+        );
+        const initialPaid = Math.max(0, totalPaid - historySum);
+        if (initialPaid > 0) {
+          list.push({
+            id: `CB-ORD-${o.id}`,
+            date: o.createdAt,
+            ref: o.id,
+            category: 'Sales Inflow',
+            particulars: `Bill Payment — ${o.customer?.name || 'Customer'}`,
+            mode: isBankMode(o.paymentMethod) ? 'UPI / Bank' : 'Cash',
+            inflow: initialPaid,
+            outflow: 0,
+          });
+        }
       }
 
       (o.paymentHistory || []).forEach((p, idx) => {
-        if ((Number(p.amount) || 0) > 0) {
+        const hasPaymentSplit = p.cashAmount !== undefined || p.upiAmount !== undefined;
+        if (hasPaymentSplit) {
+          const pCash = Math.max(0, Number(p.cashAmount) || 0);
+          const pUpi = Math.max(0, Number(p.upiAmount) || 0);
+          if (pCash > 0) {
+            list.push({
+              id: `CB-PAY-C-${o.id}-${idx}`,
+              date: p.date,
+              ref: o.id,
+              category: 'Udhaar Recovery',
+              particulars: `Khata Cash — ${o.customer?.name || 'Customer'}${p.note ? ` (${p.note})` : ''}`,
+              mode: 'Cash',
+              inflow: pCash,
+              outflow: 0,
+            });
+          }
+          if (pUpi > 0) {
+            list.push({
+              id: `CB-PAY-U-${o.id}-${idx}`,
+              date: p.date,
+              ref: o.id,
+              category: 'Udhaar Recovery',
+              particulars: `Khata UPI/Bank — ${o.customer?.name || 'Customer'}${p.note ? ` (${p.note})` : ''}`,
+              mode: 'UPI / Bank',
+              inflow: pUpi,
+              outflow: 0,
+            });
+          }
+        } else if ((Number(p.amount) || 0) > 0) {
           list.push({
             id: `CB-PAY-${o.id}-${idx}`,
             date: p.date,
@@ -224,7 +278,6 @@ export default function CashBookTab({
     [visibleEntries]
   );
 
-  // Save Expense / Cash Entry
   const handleSaveExpense = async (e) => {
     e.preventDefault();
     const amt = Math.round(Number(expAmount) || 0);
@@ -249,7 +302,6 @@ export default function CashBookTab({
     }
   };
 
-  // Purchase helpers
   const matchingCatalogForPurchase = useMemo(() => {
     const q = purSearch.trim().toLowerCase();
     if (!q) return products.slice(0, 6);
@@ -351,7 +403,6 @@ export default function CashBookTab({
 
   return (
     <div>
-      {/* Cash & Bank Summary Cards */}
       <div className="admin-stats" style={{ marginTop: 0 }}>
         <div className="stat-card">
           <span>Cash In Hand (Drawer)</span>
@@ -368,14 +419,13 @@ export default function CashBookTab({
           <strong>{formatINR(cashMetrics.totalLiquid)}</strong>
         </div>
         <div className="stat-card">
-          <span>Supplier Payables (Purchase Due)</span>
+          <span>Supplier Payables</span>
           <strong style={{ color: cashMetrics.supplierPayables > 0 ? 'var(--danger)' : 'var(--text)' }}>
             {formatINR(cashMetrics.supplierPayables)}
           </strong>
         </div>
       </div>
 
-      {/* Sub-Tabs */}
       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '10px', marginBottom: '16px' }}>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           <button
@@ -434,7 +484,6 @@ export default function CashBookTab({
         </div>
       </div>
 
-      {/* SUB-TAB 1: CASH BOOK & DAY BOOK */}
       {subTab === 'cashbook' && (
         <>
           {showExpForm && (
@@ -504,7 +553,7 @@ export default function CashBookTab({
                   <label>Description / Note</label>
                   <input
                     className="input-control"
-                    placeholder="e.g., Shop electricity bill Dec, Tempo unloading"
+                    placeholder="e.g., Shop electricity bill, Tempo unloading"
                     value={expNote}
                     onChange={(e) => setExpNote(e.target.value)}
                   />
@@ -525,7 +574,6 @@ export default function CashBookTab({
             </form>
           )}
 
-          {/* Day Book Filters */}
           <div className="card-box" style={{ padding: '14px 16px', marginBottom: '16px' }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -654,7 +702,6 @@ export default function CashBookTab({
         </>
       )}
 
-      {/* SUB-TAB 2: SUPPLIER PURCHASES (STOCK INWARD) */}
       {subTab === 'purchases' && (
         <>
           {showPurForm && (
@@ -827,7 +874,7 @@ export default function CashBookTab({
           <div className="table-wrap">
             {purchases.length === 0 ? (
               <div style={{ padding: '32px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                No supplier purchases recorded yet. Click <strong>+ New Supplier Purchase</strong> above to add stock &amp; purchase costs!
+                No supplier purchases recorded yet. Click <strong>+ New Supplier Purchase</strong> above!
               </div>
             ) : (
               <table className="data-table">
@@ -911,12 +958,11 @@ export default function CashBookTab({
         </>
       )}
 
-      {/* SUB-TAB 3: SALES RETURNS */}
       {subTab === 'returns' && (
         <div className="table-wrap">
           {returns.length === 0 ? (
             <div style={{ padding: '32px', textAlign: 'center', color: 'var(--text-muted)' }}>
-              No sales returns recorded yet. Click <strong>+ New Sales Return</strong> to accept returned items &amp; issue credit/refunds.
+              No sales returns recorded yet. Click <strong>+ New Sales Return</strong> to accept returned items.
             </div>
           ) : (
             <table className="data-table">
