@@ -56,7 +56,12 @@ export function buildInvoicePdfDoc(order) {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13);
   doc.setTextColor(27, 32, 29);
-  doc.text('RETAIL BILL / INVOICE', pageW - margin, y, { align: 'right' });
+  doc.text(
+    order.paymentMethod === 'Payment Pending' ? 'ESTIMATE / BILL' : 'RETAIL BILL / INVOICE',
+    pageW - margin,
+    y,
+    { align: 'right' }
+  );
 
   y += 16;
   doc.setFont('helvetica', 'normal');
@@ -116,7 +121,7 @@ export function buildInvoicePdfDoc(order) {
   doc.text(`Phone: ${custPhone}`, margin + 10, y + 30);
   doc.text(addrWrap, margin + 10, y + 43);
 
-  doc.text(`Payment: ${order.paymentMethod || 'Cash'}`, pageW - margin - 10, y + 16, {
+  doc.text(`Payment: ${order.paymentMethod || 'Pending'}`, pageW - margin - 10, y + 16, {
     align: 'right',
   });
   doc.text(`Status: ${order.status || 'Confirmed'}`, pageW - margin - 10, y + 30, {
@@ -189,7 +194,7 @@ export function buildInvoicePdfDoc(order) {
     y += rowH;
   });
 
-  if (y > 570) {
+  if (y > 565) {
     doc.addPage();
     y = 44;
   }
@@ -201,10 +206,9 @@ export function buildInvoicePdfDoc(order) {
   const subtotal = Number(order.subtotal) || 0;
   const total = Number(order.total) || 0;
   const returnCredit = Number(order.returnCreditApplied) || 0;
-  const paidAmount =
-    order.paidAmount !== undefined && order.paidAmount !== null && order.paidAmount !== ''
-      ? Number(order.paidAmount)
-      : null;
+  const hasPaidField =
+    order.paidAmount !== undefined && order.paidAmount !== null && order.paidAmount !== '';
+  const paidAmount = hasPaidField ? Number(order.paidAmount) : null;
   const balanceDue =
     paidAmount !== null ? Math.max(0, total - paidAmount - returnCredit) : null;
 
@@ -229,7 +233,6 @@ export function buildInvoicePdfDoc(order) {
     leftCursorY += 16 + noteWrap.length * 11;
   }
 
-  // QR details using adjusted balance if returnCredit exists
   const orderForQr = {
     ...order,
     paidAmount: paidAmount !== null ? paidAmount + returnCredit : order.paidAmount,
@@ -312,11 +315,32 @@ export function buildInvoicePdfDoc(order) {
     doc.text('Amount Paid:', labelX, ty, { align: 'right' });
     doc.text(formatPdfRs(paidAmount), valX, ty, { align: 'right' });
 
+    const cashAmt = Number(order.cashPaid || 0);
+    const upiAmt = Number(order.upiPaid || 0);
+    if (cashAmt > 0 && upiAmt > 0) {
+      ty += 13;
+      doc.setFontSize(8.3);
+      doc.setTextColor(90, 101, 95);
+      doc.text(
+        `(Cash: ${formatPdfRs(cashAmt)} + UPI: ${formatPdfRs(upiAmt)})`,
+        valX,
+        ty,
+        { align: 'right' }
+      );
+      doc.setFontSize(9.8);
+    }
+
     ty += 15;
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(balanceDue > 0 ? 185 : 21, balanceDue > 0 ? 28 : 128, balanceDue > 0 ? 28 : 61);
     doc.text('Balance Due:', labelX, ty, { align: 'right' });
     doc.text(formatPdfRs(balanceDue), valX, ty, { align: 'right' });
+  } else {
+    ty += 16;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(180, 83, 9);
+    doc.text('Payment: Awaiting Payment', valX, ty, { align: 'right' });
   }
 
   const footerY = Math.max(ty + 48, qrCardY + qrCardH + 34, 775);
@@ -375,6 +399,8 @@ export async function shareBillPdf(order, onNotify) {
     .join('\n');
 
   const returnCredit = Number(order.returnCreditApplied) || 0;
+  const hasPaidField =
+    order.paidAmount !== undefined && order.paidAmount !== null && order.paidAmount !== '';
   const msg = [
     `*DEWASI MART - BILL RECEIPT*`,
     `Bill No: *${order.id}*`,
@@ -385,11 +411,11 @@ export async function shareBillPdf(order, onNotify) {
     order.discount > 0 ? `Discount: - ${formatPdfRs(order.discount)}` : null,
     `*Total Payable: ${formatPdfRs(order.total)}*`,
     returnCredit > 0 ? `Return Credit: - ${formatPdfRs(returnCredit)}` : null,
-    order.paidAmount !== undefined && order.paidAmount !== null && order.paidAmount !== ''
+    hasPaidField
       ? `Paid: ${formatPdfRs(order.paidAmount)} | Balance Due: ${formatPdfRs(
           Math.max(0, Number(order.total) - Number(order.paidAmount) - returnCredit)
         )}`
-      : null,
+      : `Payment: Pending`,
     `Pay via UPI ID: ${STORE_UPI_ID}`,
     ``,
     `Thank you! - DEWASI MART, Jojawar (+91 ${STORE_CONTACT_PLACEHOLDERS.phone})`,
@@ -439,7 +465,6 @@ export function downloadLedgerPdf(account) {
   doc.line(margin, y, pageW - margin, y);
   y += 16;
 
-  // Party Summary Card
   doc.setFillColor(248, 250, 249);
   doc.setDrawColor(226, 232, 228);
   doc.roundedRect(margin, y, contentW, 56, 4, 4, 'FD');
@@ -460,11 +485,18 @@ export function downloadLedgerPdf(account) {
   doc.text(`Total Billed: ${formatPdfRs(account.totalBilled)}`, pageW - margin - 10, y + 18, {
     align: 'right',
   });
-  doc.text(`Paid + Returns: ${formatPdfRs(account.totalPaid + (account.totalReturned || 0))}`, pageW - margin - 10, y + 33, {
-    align: 'right',
-  });
+  doc.text(
+    `Paid + Returns: ${formatPdfRs(account.totalPaid + (account.totalReturned || 0))}`,
+    pageW - margin - 10,
+    y + 33,
+    { align: 'right' }
+  );
   doc.setFont('helvetica', 'bold');
-  doc.setTextColor(account.totalDue > 0 ? 185 : 21, account.totalDue > 0 ? 28 : 128, account.totalDue > 0 ? 28 : 61);
+  doc.setTextColor(
+    account.totalDue > 0 ? 185 : 21,
+    account.totalDue > 0 ? 28 : 128,
+    account.totalDue > 0 ? 28 : 61
+  );
   doc.text(`Closing Balance Due: ${formatPdfRs(account.totalDue)}`, pageW - margin - 10, y + 48, {
     align: 'right',
   });
