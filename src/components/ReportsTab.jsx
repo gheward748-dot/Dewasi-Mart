@@ -1,0 +1,786 @@
+import React, { useMemo, useState } from 'react';
+import { formatINR } from '../context/StoreContext';
+
+function csvCell(value = '') {
+  return `"${String(value).replace(/"/g, '""')}"`;
+}
+
+function downloadCsv(filename, headers, rows) {
+  const lines = [
+    headers.map(csvCell).join(','),
+    ...rows.map((r) => r.map(csvCell).join(',')),
+  ];
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export default function ReportsTab({
+  products,
+  orders,
+  purchases,
+  returns,
+  expenses,
+  showToast,
+}) {
+  const [subReport, setSubReport] = useState('overview'); // overview | billwise | itemwise | partywise | cashflow | balancesheet
+
+  const productCostMap = useMemo(() => {
+    const m = {};
+    products.forEach((p) => {
+      m[p.id] = Number(p.purchasePrice || 0);
+    });
+    return m;
+  }, [products]);
+
+  const activeOrders = useMemo(
+    () => orders.filter((o) => o.status !== 'Cancelled'),
+    [orders]
+  );
+
+  // Returns adjusted per item/bill
+  const totalSalesReturns = useMemo(
+    () => returns.reduce((s, r) => s + (Number(r.total) || 0), 0),
+    [returns]
+  );
+
+  const totalReturnedCost = useMemo(
+    () =>
+      returns.reduce(
+        (s, r) =>
+          s +
+          (r.items || []).reduce((isum, i) => {
+            const unitCost =
+              Number(i.costPrice) > 0 ? Number(i.costPrice) : productCostMap[i.productId] || 0;
+            return isum + unitCost * (Number(i.quantity) || 0);
+          }, 0),
+        0
+      ),
+    [returns, productCostMap]
+  );
+
+  // Bill-wise Profit Analysis
+  const billWiseRows = useMemo(() => {
+    return activeOrders.map((o) => {
+      const sale = Number(o.total) || 0;
+      const cost = (o.items || []).reduce((sum, i) => {
+        const unitCost =
+          Number(i.costPrice) > 0 ? Number(i.costPrice) : productCostMap[i.productId] || 0;
+        return sum + unitCost * (Number(i.quantity) || 0);
+      }, 0);
+      const returnAmt = Number(o.returnCreditApplied) || 0;
+      const netSale = Math.max(0, sale - returnAmt);
+      const profit = netSale - cost;
+      const margin = netSale > 0 ? (profit / netSale) * 100 : 0;
+      return {
+        id: o.id,
+        date: o.createdAt,
+        customer: o.customer?.name || 'Walk-in',
+        sale: netSale,
+        cost,
+        profit,
+        margin,
+      };
+    });
+  }, [activeOrders, productCostMap]);
+
+  // Item-wise Profit Analysis
+  const itemWiseRows = useMemo(() => {
+    const map = {};
+    activeOrders.forEach((o) => {
+      (o.items || []).forEach((i) => {
+        const key = i.productId || i.name;
+        const qty = Number(i.quantity) || 0;
+        const sales = (Number(i.price) || 0) * qty;
+        const unitCost =
+          Number(i.costPrice) > 0 ? Number(i.costPrice) : productCostMap[i.productId] || 0;
+        const cost = unitCost * qty;
+
+        if (!map[key]) {
+          map[key] = { name: i.name, unit: i.unit || '', qty: 0, sales: 0, cost: 0 };
+        }
+        map[key].qty += qty;
+        map[key].sales += sales;
+        map[key].cost += cost;
+      });
+    });
+
+    returns.forEach((r) => {
+      (r.items || []).forEach((i) => {
+        const key = i.productId || i.name;
+        if (!map[key]) return;
+        const qty = Number(i.quantity) || 0;
+        const unitCost =
+          Number(i.costPrice) > 0 ? Number(i.costPrice) : productCostMap[i.productId] || 0;
+        map[key].qty = Math.max(0, map[key].qty - qty);
+        map[key].sales = Math.max(0, map[key].sales - (Number(i.price) || 0) * qty);
+        map[key].cost = Math.max(0, map[key].cost - unitCost * qty);
+      });
+    });
+
+    return Object.values(map)
+      .map((row) => ({
+        ...row,
+        profit: row.sales - row.cost,
+        margin: row.sales > 0 ? ((row.sales - row.cost) / row.sales) * 100 : 0,
+      }))
+      .sort((a, b) => b.profit - a.profit);
+  }, [activeOrders, returns, productCostMap]);
+
+  // Party-wise Profit Analysis
+  const partyWiseRows = useMemo(() => {
+    const map = {};
+    activeOrders.forEach((o) => {
+      const cleanPhone = String(o.customer?.phone || '').replace(/\D/g, '');
+      const name = (o.customer?.name || 'Walk-in Customer').trim();
+      const key = cleanPhone.length >= 10 ? cleanPhone.slice(-10) : name.toLowerCase();
+      if (!map[key]) {
+        map[key] = {
+          name,
+          phone: cleanPhone.length >= 10 ? cleanPhone.slice(-10) : o.customer?.phone || '-',
+          bills: 0,
+          sales: 0,
+          cost: 0,
+          paid: 0,
+          due: 0,
+        };
+      }
+      const total = Number(o.total) || 0;
+      const hasPaid = o.paidAmount !== undefined && o.paidAmount !== null && o.paidAmount !== '';
+      const paid = hasPaid ? Number(o.paidAmount) || 0 : 0;
+      const ret = Number(o.returnCreditApplied) || 0;
+      const cost = (o.items || []).reduce((s, i) => {
+        const unitCost =
+          Number(i.costPrice) > 0 ? Number(i.costPrice) : productCostMap[i.productId] || 0;
+        return s + unitCost * (Number(i.quantity) || 0);
+      }, 0);
+
+      map[key].bills += 1;
+      map[key].sales += Math.max(0, total - ret);
+      map[key].cost += cost;
+      map[key].paid += paid;
+      if (hasPaid || o.paymentMethod === 'Udhaar / Credit' || o.source === 'Shop Counter') {
+        map[key].due += Math.max(0, total - paid - ret);
+      }
+    });
+
+    return Object.values(map)
+      .map((row) => ({
+        ...row,
+        profit: row.sales - row.cost,
+      }))
+      .sort((a, b) => b.sales - a.sales);
+  }, [activeOrders, productCostMap]);
+
+  // Monthly Sales & Profit Chart Data (Last 6 Active Months)
+  const monthlyChartData = useMemo(() => {
+    const map = {};
+    activeOrders.forEach((o) => {
+      const d = new Date(o.createdAt);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const label = d.toLocaleString('en-IN', { month: 'short', year: '2-digit' });
+      if (!map[key]) map[key] = { key, label, sales: 0, cost: 0 };
+      const cost = (o.items || []).reduce((s, i) => {
+        const unitCost =
+          Number(i.costPrice) > 0 ? Number(i.costPrice) : productCostMap[i.productId] || 0;
+        return s + unitCost * (Number(i.quantity) || 0);
+      }, 0);
+      map[key].sales += Math.max(0, (Number(o.total) || 0) - (Number(o.returnCreditApplied) || 0));
+      map[key].cost += cost;
+    });
+
+    return Object.values(map)
+      .sort((a, b) => a.key.localeCompare(b.key))
+      .slice(-6)
+      .map((m) => ({ ...m, profit: m.sales - m.cost }));
+  }, [activeOrders, productCostMap]);
+
+  // Financial & Balance Sheet Summary
+  const financials = useMemo(() => {
+    const grossSales = activeOrders.reduce((s, o) => s + (Number(o.total) || 0), 0);
+    const netSales = Math.max(0, grossSales - totalSalesReturns);
+
+    const grossCogs = activeOrders.reduce(
+      (s, o) =>
+        s +
+        (o.items || []).reduce((isum, i) => {
+          const unitCost =
+            Number(i.costPrice) > 0 ? Number(i.costPrice) : productCostMap[i.productId] || 0;
+          return isum + unitCost * (Number(i.quantity) || 0);
+        }, 0),
+      0
+    );
+    const netCogs = Math.max(0, grossCogs - totalReturnedCost);
+    const grossProfit = netSales - netCogs;
+
+    const shopExpenses = expenses
+      .filter((e) => e.type === 'Expense')
+      .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+
+    const netProfit = grossProfit - shopExpenses;
+
+    // Stock Valuation
+    const stockAtCost = products.reduce(
+      (s, p) => s + Math.max(0, Number(p.stock) || 0) * (Number(p.purchasePrice) || 0),
+      0
+    );
+    const stockAtSale = products.reduce(
+      (s, p) => s + Math.max(0, Number(p.stock) || 0) * (Number(p.price) || 0),
+      0
+    );
+
+    // Cash & Bank Balances
+    const isBank = (str = '') => {
+      const s = String(str).toLowerCase();
+      return s.includes('upi') || s.includes('bank') || s.includes('gpay') || s.includes('phonepe');
+    };
+
+    let cashInHand = 0;
+    let bankBalance = 0;
+    let salesCashInflow = 0;
+    let purchaseCashOutflow = 0;
+    let returnCashOutflow = 0;
+
+    activeOrders.forEach((o) => {
+      const hasPaid = o.paidAmount !== undefined && o.paidAmount !== null && o.paidAmount !== '';
+      const totalPaid = hasPaid ? Math.max(0, Number(o.paidAmount) || 0) : 0;
+      const histSum = (o.paymentHistory || []).reduce((s, p) => s + (Number(p.amount) || 0), 0);
+      const initPaid = Math.max(0, totalPaid - histSum);
+      if (initPaid > 0) {
+        salesCashInflow += initPaid;
+        if (isBank(o.paymentMethod)) bankBalance += initPaid;
+        else cashInHand += initPaid;
+      }
+      (o.paymentHistory || []).forEach((p) => {
+        const amt = Number(p.amount) || 0;
+        salesCashInflow += amt;
+        if (isBank(p.method)) bankBalance += amt;
+        else cashInHand += amt;
+      });
+    });
+
+    purchases.forEach((pur) => {
+      const paid = Math.max(0, Number(pur.paidAmount) || 0);
+      purchaseCashOutflow += paid;
+      if (isBank(pur.paymentMethod)) bankBalance -= paid;
+      else cashInHand -= paid;
+    });
+
+    returns.forEach((ret) => {
+      if (ret.refundMode === 'Cash Refund') {
+        const amt = Number(ret.total) || 0;
+        returnCashOutflow += amt;
+        cashInHand -= amt;
+      } else if (ret.refundMode === 'UPI / Bank Refund') {
+        const amt = Number(ret.total) || 0;
+        returnCashOutflow += amt;
+        bankBalance -= amt;
+      }
+    });
+
+    let capitalIn = 0;
+    let ownerDrawings = 0;
+    expenses.forEach((e) => {
+      const amt = Number(e.amount) || 0;
+      if (e.type === 'Bank Deposit') {
+        cashInHand -= amt;
+        bankBalance += amt;
+      } else if (e.type === 'Cash In') {
+        capitalIn += amt;
+        if (e.mode === 'UPI / Bank') bankBalance += amt;
+        else cashInHand += amt;
+      } else if (e.type === 'Owner Drawing') {
+        ownerDrawings += amt;
+        if (e.mode === 'UPI / Bank') bankBalance -= amt;
+        else cashInHand -= amt;
+      } else {
+        if (e.mode === 'UPI / Bank') bankBalance -= amt;
+        else cashInHand -= amt;
+      }
+    });
+
+    // Receivables & Payables
+    const receivablesUdhaar = partyWiseRows.reduce((s, r) => s + r.due, 0);
+    const payablesSuppliers = purchases.reduce(
+      (s, p) => s + Math.max(0, (Number(p.total) || 0) - (Number(p.paidAmount) || 0)),
+      0
+    );
+
+    const totalAssets = cashInHand + bankBalance + stockAtCost + receivablesUdhaar;
+    const netEquity = totalAssets - payablesSuppliers;
+
+    return {
+      grossSales,
+      netSales,
+      netCogs,
+      grossProfit,
+      shopExpenses,
+      netProfit,
+      stockAtCost,
+      stockAtSale,
+      cashInHand,
+      bankBalance,
+      salesCashInflow,
+      purchaseCashOutflow,
+      returnCashOutflow,
+      capitalIn,
+      ownerDrawings,
+      receivablesUdhaar,
+      payablesSuppliers,
+      totalAssets,
+      netEquity,
+    };
+  }, [activeOrders, totalSalesReturns, totalReturnedCost, productCostMap, expenses, products, purchases, returns, partyWiseRows]);
+
+  const maxChartVal = Math.max(1, ...monthlyChartData.map((m) => m.sales));
+
+  return (
+    <div>
+      {/* Sub-navigation */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '18px' }}>
+        {[
+          { id: 'overview', label: 'Profit & Monthly Chart' },
+          { id: 'billwise', label: 'Bill-Wise Profit' },
+          { id: 'itemwise', label: 'Item-Wise Profit' },
+          { id: 'partywise', label: 'Party-Wise Profit' },
+          { id: 'cashflow', label: 'Cash Flow & Stock Value' },
+          { id: 'balancesheet', label: 'Balance Sheet' },
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            className={`btn btn-sm ${subReport === tab.id ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => setSubReport(tab.id)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* 1. OVERVIEW + MONTHLY SALES & PROFIT CHART */}
+      {subReport === 'overview' && (
+        <>
+          <div className="admin-stats" style={{ marginTop: 0 }}>
+            <div className="stat-card">
+              <span>Net Sales (After Returns)</span>
+              <strong>{formatINR(financials.netSales)}</strong>
+            </div>
+            <div className="stat-card">
+              <span>Cost of Goods Sold (COGS)</span>
+              <strong>{formatINR(financials.netCogs)}</strong>
+            </div>
+            <div className="stat-card">
+              <span>Gross Profit − Expenses ({formatINR(financials.shopExpenses)})</span>
+              <strong style={{ color: financials.netProfit >= 0 ? 'var(--green-dark)' : 'var(--danger)' }}>
+                {formatINR(financials.netProfit)}
+              </strong>
+            </div>
+            <div className="stat-card">
+              <span>Stock Value (Purchase Cost)</span>
+              <strong style={{ color: 'var(--green-dark)' }}>{formatINR(financials.stockAtCost)}</strong>
+            </div>
+          </div>
+
+          <div className="card-box">
+            <h3 style={{ fontSize: '1.1rem', marginBottom: '4px' }}>
+              Monthly Sales vs Profit Chart
+            </h3>
+            <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '18px' }}>
+              Note: Profit accuracy depends on setting each product&apos;s Purchase Price (Cost) in Product Management.
+            </p>
+
+            {monthlyChartData.length === 0 ? (
+              <p style={{ color: 'var(--text-muted)' }}>No sales data yet.</p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                {monthlyChartData.map((m) => {
+                  const salesPct = Math.max(4, Math.round((m.sales / maxChartVal) * 100));
+                  const profitPct = Math.max(2, Math.round((Math.max(0, m.profit) / maxChartVal) * 100));
+                  return (
+                    <div key={m.key}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', marginBottom: '4px' }}>
+                        <strong>{m.label}</strong>
+                        <span>
+                          Sales: <strong>{formatINR(m.sales)}</strong> &bull; Gross Profit:{' '}
+                          <strong style={{ color: m.profit >= 0 ? 'var(--green-dark)' : 'var(--danger)' }}>
+                            {formatINR(m.profit)}
+                          </strong>
+                        </span>
+                      </div>
+                      <div style={{ background: 'var(--surface-alt)', borderRadius: '6px', padding: '4px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <div
+                          style={{
+                            width: `${salesPct}%`,
+                            height: '12px',
+                            background: '#166534',
+                            borderRadius: '4px',
+                            transition: 'width 0.3s ease',
+                          }}
+                          title={`Sales: ${formatINR(m.sales)}`}
+                        />
+                        <div
+                          style={{
+                            width: `${profitPct}%`,
+                            height: '10px',
+                            background: '#f59e0b',
+                            borderRadius: '4px',
+                            transition: 'width 0.3s ease',
+                          }}
+                          title={`Gross Profit: ${formatINR(m.profit)}`}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+                <div style={{ display: 'flex', gap: '16px', fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                  <span>
+                    <span style={{ display: 'inline-block', width: '10px', height: '10px', background: '#166534', borderRadius: '2px', marginRight: '5px' }} />
+                    Sales
+                  </span>
+                  <span>
+                    <span style={{ display: 'inline-block', width: '10px', height: '10px', background: '#f59e0b', borderRadius: '2px', marginRight: '5px' }} />
+                    Gross Profit
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* 2. BILL-WISE PROFIT */}
+      {subReport === 'billwise' && (
+        <div className="card-box">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+            <h3 style={{ fontSize: '1.1rem' }}>Bill-Wise Profit Report ({billWiseRows.length})</h3>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                downloadCsv(
+                  'dewasi-mart-billwise-profit.csv',
+                  ['Bill ID', 'Date', 'Customer', 'Net Sale', 'Cost', 'Profit', 'Margin %'],
+                  billWiseRows.map((r) => [
+                    r.id,
+                    new Date(r.date).toLocaleDateString('en-IN'),
+                    r.customer,
+                    r.sale,
+                    r.cost,
+                    r.profit,
+                    r.margin.toFixed(1),
+                  ])
+                );
+                showToast('Downloaded Bill-Wise Profit CSV');
+              }}
+            >
+              Export CSV
+            </button>
+          </div>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Bill ID</th>
+                  <th>Date</th>
+                  <th>Customer</th>
+                  <th>Net Sale</th>
+                  <th>Item Cost</th>
+                  <th>Profit</th>
+                  <th>Margin</th>
+                </tr>
+              </thead>
+              <tbody>
+                {billWiseRows.map((r) => (
+                  <tr key={r.id}>
+                    <td><strong>{r.id}</strong></td>
+                    <td>{new Date(r.date).toLocaleDateString('en-IN')}</td>
+                    <td>{r.customer}</td>
+                    <td>{formatINR(r.sale)}</td>
+                    <td>{formatINR(r.cost)}</td>
+                    <td>
+                      <span className={`status-pill ${r.profit >= 0 ? 'status-ok' : 'status-out'}`}>
+                        {formatINR(r.profit)}
+                      </span>
+                    </td>
+                    <td>{r.margin.toFixed(1)}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* 3. ITEM-WISE PROFIT */}
+      {subReport === 'itemwise' && (
+        <div className="card-box">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+            <h3 style={{ fontSize: '1.1rem' }}>Item-Wise Profit Report ({itemWiseRows.length})</h3>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                downloadCsv(
+                  'dewasi-mart-itemwise-profit.csv',
+                  ['Item', 'Unit', 'Qty Sold', 'Sales', 'Cost', 'Profit', 'Margin %'],
+                  itemWiseRows.map((r) => [
+                    r.name,
+                    r.unit,
+                    r.qty,
+                    r.sales,
+                    r.cost,
+                    r.profit,
+                    r.margin.toFixed(1),
+                  ])
+                );
+                showToast('Downloaded Item-Wise Profit CSV');
+              }}
+            >
+              Export CSV
+            </button>
+          </div>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Item Name</th>
+                  <th>Net Qty Sold</th>
+                  <th>Net Sales</th>
+                  <th>Total Cost</th>
+                  <th>Profit</th>
+                  <th>Margin</th>
+                </tr>
+              </thead>
+              <tbody>
+                {itemWiseRows.map((r, idx) => (
+                  <tr key={`${r.name}-${idx}`}>
+                    <td>
+                      <strong>{r.name}</strong>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{r.unit}</div>
+                    </td>
+                    <td>{r.qty}</td>
+                    <td>{formatINR(r.sales)}</td>
+                    <td>{formatINR(r.cost)}</td>
+                    <td>
+                      <span className={`status-pill ${r.profit >= 0 ? 'status-ok' : 'status-out'}`}>
+                        {formatINR(r.profit)}
+                      </span>
+                    </td>
+                    <td>{r.margin.toFixed(1)}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* 4. PARTY-WISE PROFIT */}
+      {subReport === 'partywise' && (
+        <div className="card-box">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+            <h3 style={{ fontSize: '1.1rem' }}>Party-Wise Sales &amp; Profit ({partyWiseRows.length})</h3>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                downloadCsv(
+                  'dewasi-mart-partywise-profit.csv',
+                  ['Party Name', 'Phone', 'Bills', 'Net Sales', 'Cost', 'Profit', 'Due'],
+                  partyWiseRows.map((r) => [r.name, r.phone, r.bills, r.sales, r.cost, r.profit, r.due])
+                );
+                showToast('Downloaded Party-Wise Profit CSV');
+              }}
+            >
+              Export CSV
+            </button>
+          </div>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Party / Customer</th>
+                  <th>Bills</th>
+                  <th>Net Sales</th>
+                  <th>Cost</th>
+                  <th>Profit Earned</th>
+                  <th>Udhaar Due</th>
+                </tr>
+              </thead>
+              <tbody>
+                {partyWiseRows.map((r, idx) => (
+                  <tr key={`${r.name}-${idx}`}>
+                    <td>
+                      <strong>{r.name}</strong>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{r.phone}</div>
+                    </td>
+                    <td>{r.bills}</td>
+                    <td>{formatINR(r.sales)}</td>
+                    <td>{formatINR(r.cost)}</td>
+                    <td>
+                      <span className={`status-pill ${r.profit >= 0 ? 'status-ok' : 'status-out'}`}>
+                        {formatINR(r.profit)}
+                      </span>
+                    </td>
+                    <td>
+                      <strong style={{ color: r.due > 0 ? 'var(--danger)' : 'var(--text-muted)' }}>
+                        {formatINR(r.due)}
+                      </strong>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* 5. CASH FLOW & 1-CLICK STOCK VALUATION */}
+      {subReport === 'cashflow' && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '16px' }}>
+          <div className="card-box">
+            <h3 style={{ fontSize: '1.1rem', marginBottom: '12px' }}>Cash Flow Summary</h3>
+            <table className="specs-table" style={{ marginTop: 0 }}>
+              <tbody>
+                <tr>
+                  <td>Sales &amp; Udhaar Cash/UPI Collected (+)</td>
+                  <td style={{ color: 'var(--green-dark)' }}><strong>+ {formatINR(financials.salesCashInflow)}</strong></td>
+                </tr>
+                <tr>
+                  <td>Owner Cash Added / Opening (+)</td>
+                  <td style={{ color: 'var(--green-dark)' }}><strong>+ {formatINR(financials.capitalIn)}</strong></td>
+                </tr>
+                <tr>
+                  <td>Paid to Suppliers for Stock (-)</td>
+                  <td style={{ color: 'var(--danger)' }}><strong>- {formatINR(financials.purchaseCashOutflow)}</strong></td>
+                </tr>
+                <tr>
+                  <td>Sales Return Cash/UPI Refunds (-)</td>
+                  <td style={{ color: 'var(--danger)' }}><strong>- {formatINR(financials.returnCashOutflow)}</strong></td>
+                </tr>
+                <tr>
+                  <td>Shop Expenses (-)</td>
+                  <td style={{ color: 'var(--danger)' }}><strong>- {formatINR(financials.shopExpenses)}</strong></td>
+                </tr>
+                <tr>
+                  <td>Owner Withdrawals (-)</td>
+                  <td style={{ color: 'var(--danger)' }}><strong>- {formatINR(financials.ownerDrawings)}</strong></td>
+                </tr>
+                <tr>
+                  <td><strong>Closing Cash In Hand</strong></td>
+                  <td><strong>{formatINR(financials.cashInHand)}</strong></td>
+                </tr>
+                <tr>
+                  <td><strong>Closing UPI / Bank Balance</strong></td>
+                  <td><strong>{formatINR(financials.bankBalance)}</strong></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div className="card-box">
+            <h3 style={{ fontSize: '1.1rem', marginBottom: '12px' }}>1-Click Stock Valuation</h3>
+            <table className="specs-table" style={{ marginTop: 0 }}>
+              <tbody>
+                <tr>
+                  <td>Total Products in Catalog</td>
+                  <td><strong>{products.length} items</strong></td>
+                </tr>
+                <tr>
+                  <td>Total Units in Shop</td>
+                  <td><strong>{products.reduce((s, p) => s + Math.max(0, Number(p.stock) || 0), 0)} units</strong></td>
+                </tr>
+                <tr>
+                  <td>Stock Value at Purchase Cost</td>
+                  <td><strong style={{ color: 'var(--green-dark)', fontSize: '1.1rem' }}>{formatINR(financials.stockAtCost)}</strong></td>
+                </tr>
+                <tr>
+                  <td>Stock Value at Selling Price</td>
+                  <td><strong>{formatINR(financials.stockAtSale)}</strong></td>
+                </tr>
+                <tr>
+                  <td>Expected Profit Inside Current Stock</td>
+                  <td><strong style={{ color: 'var(--green-dark)' }}>{formatINR(financials.stockAtSale - financials.stockAtCost)}</strong></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* 6. BALANCE SHEET SNAPSHOT */}
+      {subReport === 'balancesheet' && (
+        <div className="card-box">
+          <h3 style={{ fontSize: '1.15rem', marginBottom: '4px' }}>
+            DEWASI MART &mdash; Balance Sheet Snapshot
+          </h3>
+          <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '16px' }}>
+            Live summary of Shop Assets, Receivables, Liabilities, and Net Profit as of {new Date().toLocaleDateString('en-IN')}.
+          </p>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '20px' }}>
+            <div>
+              <h4 style={{ fontSize: '0.96rem', marginBottom: '8px', color: 'var(--green-dark)' }}>
+                ASSETS (What Your Shop Owns)
+              </h4>
+              <table className="specs-table" style={{ marginTop: 0 }}>
+                <tbody>
+                  <tr>
+                    <td>Cash In Hand (Drawer)</td>
+                    <td><strong>{formatINR(financials.cashInHand)}</strong></td>
+                  </tr>
+                  <tr>
+                    <td>UPI / Bank Account</td>
+                    <td><strong>{formatINR(financials.bankBalance)}</strong></td>
+                  </tr>
+                  <tr>
+                    <td>Closing Stock (at Purchase Cost)</td>
+                    <td><strong>{formatINR(financials.stockAtCost)}</strong></td>
+                  </tr>
+                  <tr>
+                    <td>Sundry Debtors (Market Udhaar Due)</td>
+                    <td><strong>{formatINR(financials.receivablesUdhaar)}</strong></td>
+                  </tr>
+                  <tr style={{ background: 'var(--green-soft)' }}>
+                    <td><strong>TOTAL ASSETS</strong></td>
+                    <td><strong style={{ color: 'var(--green-dark)', fontSize: '1.08rem' }}>{formatINR(financials.totalAssets)}</strong></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div>
+              <h4 style={{ fontSize: '0.96rem', marginBottom: '8px', color: 'var(--text)' }}>
+                LIABILITIES &amp; OWNER EQUITY
+              </h4>
+              <table className="specs-table" style={{ marginTop: 0 }}>
+                <tbody>
+                  <tr>
+                    <td>Sundry Creditors (Supplier Payable)</td>
+                    <td><strong style={{ color: financials.payablesSuppliers > 0 ? 'var(--danger)' : 'var(--text)' }}>{formatINR(financials.payablesSuppliers)}</strong></td>
+                  </tr>
+                  <tr>
+                    <td>Net Profit (Sales − Cost − Expenses)</td>
+                    <td><strong>{formatINR(financials.netProfit)}</strong></td>
+                  </tr>
+                  <tr>
+                    <td>Owner Capital &amp; Opening Stock Balance</td>
+                    <td><strong>{formatINR(financials.netEquity - financials.netProfit)}</strong></td>
+                  </tr>
+                  <tr style={{ background: 'var(--surface)' }}>
+                    <td><strong>NET SHOP EQUITY + LIABILITIES</strong></td>
+                    <td><strong style={{ fontSize: '1.08rem' }}>{formatINR(financials.totalAssets)}</strong></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
