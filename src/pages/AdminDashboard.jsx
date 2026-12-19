@@ -7,7 +7,10 @@ import { downloadBillPdf, shareBillPdf } from '../services/billPdf';
 import BillModal from '../components/BillModal';
 import CounterBillModal from '../components/CounterBillModal';
 import KhataTab from '../components/KhataTab';
+import CashBookTab from '../components/CashBookTab';
+import ReportsTab from '../components/ReportsTab';
 import QrGeneratorModal from '../components/QrGeneratorModal';
+import OwnerLockModal from '../components/OwnerLockModal';
 
 const EMPTY_FORM = {
   id: '',
@@ -16,6 +19,7 @@ const EMPTY_FORM = {
   category: CATEGORIES[0].name,
   unit: '',
   price: '',
+  purchasePrice: '',
   mrp: '',
   stock: '',
   badge: '',
@@ -85,9 +89,16 @@ export default function AdminDashboard() {
   const {
     products,
     adminOrders,
+    adminPurchases,
+    adminReturns,
+    adminExpenses,
     adminUser,
     authLoading,
+    ownerPasswordSet,
+    isOwnerUnlocked,
     loadAdminOrders,
+    setupOrVerifyOwnerPassword,
+    lockOwnerAccess,
     saveProductAdmin,
     deleteProductAdmin,
     updateOrderStatusAdmin,
@@ -95,6 +106,13 @@ export default function AdminDashboard() {
     recordKhataPaymentsAdmin,
     createCounterBillAdmin,
     deleteOrderAdmin,
+    createPurchaseAdmin,
+    updatePurchasePaymentAdmin,
+    deletePurchaseAdmin,
+    createSalesReturnAdmin,
+    deleteReturnAdmin,
+    saveExpenseAdmin,
+    deleteExpenseAdmin,
     resetCatalogAdmin,
     navigate,
     showToast,
@@ -121,6 +139,9 @@ export default function AdminDashboard() {
   const [showCounterBill, setShowCounterBill] = useState(false);
   const [qrModalData, setQrModalData] = useState(null);
 
+  // Owner Security Lock Prompt State
+  const [pendingLockedAction, setPendingLockedAction] = useState(null);
+
   // Add/Edit Product Form
   const [editingForm, setEditingForm] = useState(null);
   const [isNewProduct, setIsNewProduct] = useState(false);
@@ -132,6 +153,14 @@ export default function AdminDashboard() {
     () => adminOrders.find((o) => o.id === activeBillOrderId) || null,
     [adminOrders, activeBillOrderId]
   );
+
+  const requireOwnerAuth = (label, callback) => {
+    if (isOwnerUnlocked) {
+      callback();
+      return;
+    }
+    setPendingLockedAction({ label, callback });
+  };
 
   const metrics = useMemo(() => {
     const lowStock = products.filter((p) => p.stock > 0 && p.stock <= 10).length;
@@ -150,8 +179,13 @@ export default function AdminDashboard() {
 
     const totalUdhaar = activeOrders.reduce((sum, o) => {
       if (o.paidAmount === undefined || o.paidAmount === null || o.paidAmount === '') return sum;
-      return sum + Math.max(0, Number(o.total) - Number(o.paidAmount));
+      return sum + Math.max(0, Number(o.total) - Number(o.paidAmount) - Number(o.returnCreditApplied || 0));
     }, 0);
+
+    const totalStockCostValue = products.reduce(
+      (sum, p) => sum + Math.max(0, Number(p.stock) || 0) * (Number(p.purchasePrice) || 0),
+      0
+    );
 
     return {
       totalProducts: products.length,
@@ -163,6 +197,7 @@ export default function AdminDashboard() {
       todayRevenue,
       todayCount: todayOrders.length,
       totalUdhaar,
+      totalStockCostValue,
     };
   }, [products, adminOrders]);
 
@@ -207,21 +242,24 @@ export default function AdminDashboard() {
     return list;
   }, [products, prodSearch, prodCategory, prodSort, stockFilter, activeTab]);
 
-  const filteredInventoryValue = useMemo(
-    () =>
-      filteredProducts.reduce(
-        (sum, p) => sum + (Number(p.price) || 0) * Math.max(0, Number(p.stock) || 0),
-        0
-      ),
-    [filteredProducts]
-  );
+  const stockValuationShown = useMemo(() => {
+    return filteredProducts.reduce(
+      (acc, p) => {
+        const qty = Math.max(0, Number(p.stock) || 0);
+        acc.atSale += qty * (Number(p.price) || 0);
+        acc.atCost += qty * (Number(p.purchasePrice) || 0);
+        return acc;
+      },
+      { atSale: 0, atCost: 0 }
+    );
+  }, [filteredProducts]);
 
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
     return adminOrders.filter((o) => {
       const balanceDue =
         o.paidAmount !== undefined && o.paidAmount !== null && o.paidAmount !== ''
-          ? Math.max(0, Number(o.total) - Number(o.paidAmount))
+          ? Math.max(0, Number(o.total) - Number(o.paidAmount) - Number(o.returnCreditApplied || 0))
           : 0;
       const statusMatch =
         orderStatusFilter === 'All' ||
@@ -300,6 +338,7 @@ export default function AdminDashboard() {
       ...product,
       imageUrl: product.imageUrl || '',
       price: String(product.price),
+      purchasePrice: product.purchasePrice ? String(product.purchasePrice) : '',
       mrp: String(product.mrp),
       stock: String(product.stock),
     });
@@ -334,11 +373,12 @@ export default function AdminDashboard() {
       return;
     }
     const priceNum = Number(editingForm.price);
+    const purchaseNum = Math.max(0, Number(editingForm.purchasePrice) || 0);
     const mrpNum = Number(editingForm.mrp) || priceNum;
     const stockNum = Number(editingForm.stock);
 
     if (Number.isNaN(priceNum) || priceNum <= 0) {
-      setFormError('Enter a valid positive INR price.');
+      setFormError('Enter a valid positive selling price.');
       return;
     }
     if (Number.isNaN(stockNum) || stockNum < 0) {
@@ -354,6 +394,7 @@ export default function AdminDashboard() {
         unit: editingForm.unit.trim(),
         imageUrl: editingForm.imageUrl.trim(),
         price: priceNum,
+        purchasePrice: purchaseNum,
         mrp: Math.max(priceNum, mrpNum),
         stock: stockNum,
         description: editingForm.description.trim() || 'Retail supply item at Dewasi Mart.',
@@ -370,19 +411,23 @@ export default function AdminDashboard() {
   };
 
   const handleDeleteProduct = (product) => {
-    if (window.confirm(`Delete "${product.name}" from your live store?`)) {
-      deleteProductAdmin(product.id);
-    }
+    requireOwnerAuth('Delete Product', () => {
+      if (window.confirm(`Delete "${product.name}" from your live store?`)) {
+        deleteProductAdmin(product.id);
+      }
+    });
   };
 
   const handleResetCatalog = () => {
-    if (
-      window.confirm(
-        'Are you sure? This will reset the 20 starter items back to their default prices and stock (your custom added items stay).'
-      )
-    ) {
-      resetCatalogAdmin();
-    }
+    requireOwnerAuth('Restore Default Catalog', () => {
+      if (
+        window.confirm(
+          'Are you sure? This will reset the 20 starter items back to their default prices and stock (your custom added items stay).'
+        )
+      ) {
+        resetCatalogAdmin();
+      }
+    });
   };
 
   const handleQuickStockChange = async (product, delta) => {
@@ -403,27 +448,40 @@ export default function AdminDashboard() {
   };
 
   const handleDeleteOrder = (order) => {
-    if (
-      window.confirm(
-        `Delete order ${order.id} (${order.customer?.name}, ${formatINR(order.total)})? This cannot be undone.`
-      )
-    ) {
-      deleteOrderAdmin(order.id);
-    }
+    requireOwnerAuth('Delete Bill / Order', () => {
+      if (
+        window.confirm(
+          `Delete bill ${order.id} (${order.customer?.name}, ${formatINR(order.total)})? This cannot be undone.`
+        )
+      ) {
+        deleteOrderAdmin(order.id);
+      }
+    });
   };
 
-  const handleCreateCounterBill = async (billPayload, deductStock) => {
+  const handleCreateCounterBill = async (billPayload, deductStock, openPdfAfter = true) => {
     const created = await createCounterBillAdmin(billPayload, deductStock);
     setShowCounterBill(false);
     setActiveTab('orders');
-    setActiveBillOrderId(created.id);
+    if (openPdfAfter) {
+      setActiveBillOrderId(created.id);
+    }
   };
 
   const handleExportProductsCsv = () => {
     downloadCsv(
       'dewasi-mart-products.csv',
-      ['SKU', 'Name', 'Category', 'Unit', 'Selling Price (INR)', 'MRP (INR)', 'Stock'],
-      filteredProducts.map((p) => [p.sku, p.name, p.category, p.unit, p.price, p.mrp, p.stock])
+      ['SKU', 'Name', 'Category', 'Unit', 'Purchase Price (INR)', 'Selling Price (INR)', 'MRP (INR)', 'Stock'],
+      filteredProducts.map((p) => [
+        p.sku,
+        p.name,
+        p.category,
+        p.unit,
+        p.purchasePrice || 0,
+        p.price,
+        p.mrp,
+        p.stock,
+      ])
     );
     showToast('Downloaded products CSV');
   };
@@ -534,9 +592,10 @@ export default function AdminDashboard() {
           style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}
         >
           <div>
-            <strong style={{ fontSize: '1.1rem' }}>DEWASI MART &mdash; Cloud Admin &amp; Billing</strong>
+            <strong style={{ fontSize: '1.1rem' }}>DEWASI MART &mdash; Business &amp; Billing Suite</strong>
             <div style={{ fontSize: '0.78rem', color: '#86efac' }}>
-              Connected to Firebase Cloud ({adminUser.email})
+              Cloud Connected ({adminUser.email}) &bull;{' '}
+              {isOwnerUnlocked ? 'Owner Access Unlocked' : 'Staff Safe Mode (Restricted Actions Locked)'}
             </div>
           </div>
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -545,7 +604,7 @@ export default function AdminDashboard() {
               className="btn btn-primary btn-sm"
               onClick={() => setShowCounterBill(true)}
             >
-              + New Counter Bill (POS)
+              + Counter POS
             </button>
             <button
               type="button"
@@ -557,9 +616,23 @@ export default function AdminDashboard() {
             <button
               type="button"
               className="btn btn-secondary btn-sm"
+              onClick={() => {
+                if (isOwnerUnlocked) {
+                  lockOwnerAccess();
+                  if (activeTab === 'reports') setActiveTab('products');
+                } else {
+                  requireOwnerAuth('Unlock Owner Mode', () => {});
+                }
+              }}
+            >
+              {isOwnerUnlocked ? 'Lock Owner' : 'Unlock Owner'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
               onClick={() => navigate('home')}
             >
-              View Storefront
+              Storefront
             </button>
             <button type="button" className="btn btn-danger btn-sm" onClick={handleLogout}>
               Sign Out
@@ -581,11 +654,10 @@ export default function AdminDashboard() {
               setActiveTab('inventory');
               setStockFilter('low');
             }}
-            title="Click to view low stock items"
           >
-            <span>Low / Out of Stock ({metrics.totalProducts} items)</span>
+            <span>Stock Alerts ({metrics.totalProducts} items)</span>
             <strong style={{ color: metrics.outOfStock > 0 ? 'var(--danger)' : 'var(--text)' }}>
-              {metrics.lowStock} / {metrics.outOfStock}
+              {metrics.lowStock} Low / {metrics.outOfStock} Out
             </strong>
           </div>
           <div
@@ -595,9 +667,8 @@ export default function AdminDashboard() {
               setActiveTab('orders');
               setOrderStatusFilter('Pending Confirmation');
             }}
-            title="Click to view pending orders"
           >
-            <span>Pending / Total Orders</span>
+            <span>Pending / Total Bills</span>
             <strong>
               {metrics.pendingOrders} / {metrics.totalOrders}
             </strong>
@@ -606,9 +677,8 @@ export default function AdminDashboard() {
             className="stat-card"
             style={{ cursor: 'pointer' }}
             onClick={() => setActiveTab('khata')}
-            title="Click to open Khata / Udhaar Ledger"
           >
-            <span>Market Udhaar (Active: {formatINR(metrics.activeRevenue)})</span>
+            <span>Market Udhaar (Stock Cost: {formatINR(metrics.totalStockCostValue)})</span>
             <strong style={{ color: metrics.totalUdhaar > 0 ? 'var(--danger)' : 'var(--green-dark)' }}>
               {formatINR(metrics.totalUdhaar)}
             </strong>
@@ -623,7 +693,7 @@ export default function AdminDashboard() {
               className={`btn btn-sm ${activeTab === 'products' ? 'btn-primary' : 'btn-secondary'}`}
               onClick={() => setActiveTab('products')}
             >
-              Product Management ({products.length})
+              Products ({products.length})
             </button>
             <button
               type="button"
@@ -633,7 +703,7 @@ export default function AdminDashboard() {
                 setStockFilter('all');
               }}
             >
-              Inventory Control
+              Inventory &amp; Stock Value
             </button>
             <button
               type="button"
@@ -653,7 +723,29 @@ export default function AdminDashboard() {
                 loadAdminOrders();
               }}
             >
-              Khata / Udhaar ({formatINR(metrics.totalUdhaar)})
+              Khata / Debtors ({formatINR(metrics.totalUdhaar)})
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${activeTab === 'cashbook' ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => {
+                setActiveTab('cashbook');
+                loadAdminOrders();
+              }}
+            >
+              Cash Book &amp; Purchases
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${activeTab === 'reports' ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() =>
+                requireOwnerAuth('View Profit Reports & Balance Sheet', () => {
+                  loadAdminOrders();
+                  setActiveTab('reports');
+                })
+              }
+            >
+              Reports &amp; Balance Sheet {!isOwnerUnlocked ? '(Locked)' : ''}
             </button>
           </div>
 
@@ -663,10 +755,10 @@ export default function AdminDashboard() {
                 Export CSV
               </button>
               <button type="button" className="btn btn-secondary btn-sm" onClick={handleResetCatalog}>
-                Restore Default Catalog
+                Restore Default
               </button>
               <button type="button" className="btn btn-primary btn-sm" onClick={handleOpenNew}>
-                + Add New Product
+                + Add Product
               </button>
             </div>
           )}
@@ -674,7 +766,7 @@ export default function AdminDashboard() {
           {activeTab === 'orders' && (
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowCounterBill(true)}>
-                + New Counter Bill
+                + New Counter POS
               </button>
               <button
                 type="button"
@@ -684,7 +776,7 @@ export default function AdminDashboard() {
                 UPI QR
               </button>
               <button type="button" className="btn btn-secondary btn-sm" onClick={handleExportOrdersCsv}>
-                Export Orders CSV
+                Export CSV
               </button>
               <button type="button" className="btn btn-secondary btn-sm" onClick={loadAdminOrders}>
                 Refresh
@@ -776,9 +868,20 @@ export default function AdminDashboard() {
                   <label>Pack / Unit *</label>
                   <input
                     className="input-control"
-                    placeholder="e.g., 10 Litre Bucket, 1 Piece"
+                    placeholder="e.g., 20 Ltr, 1 Piece"
                     value={editingForm.unit}
                     onChange={(e) => setEditingForm({ ...editingForm, unit: e.target.value })}
+                  />
+                </div>
+                <div className="form-field">
+                  <label>Purchase Price / Cost (INR)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="input-control"
+                    placeholder="Your buying rate (for profit & stock value)"
+                    value={editingForm.purchasePrice}
+                    onChange={(e) => setEditingForm({ ...editingForm, purchasePrice: e.target.value })}
                   />
                 </div>
                 <div className="form-field">
@@ -808,7 +911,7 @@ export default function AdminDashboard() {
                     onChange={(e) => setEditingForm({ ...editingForm, stock: e.target.value })}
                   />
                 </div>
-                <div className="form-field">
+                <div className="form-field full">
                   <label>Badge Label (optional)</label>
                   <input
                     className="input-control"
@@ -875,7 +978,7 @@ export default function AdminDashboard() {
                   <input
                     className="input-control"
                     style={{ marginTop: '8px' }}
-                    placeholder="Optional: or paste image URL / path (e.g. /images/paint.jpg)"
+                    placeholder="Optional: or paste image URL / path"
                     value={
                       editingForm.imageUrl.startsWith('data:') ? '' : editingForm.imageUrl
                     }
@@ -947,7 +1050,7 @@ export default function AdminDashboard() {
                 type="text"
                 className="input-control"
                 style={{ flex: '1 1 240px' }}
-                placeholder="Search item by name, SKU, or pack size to check if it exists..."
+                placeholder="Search item by name, SKU, or pack size..."
                 value={prodSearch}
                 onChange={(e) => setProdSearch(e.target.value)}
               />
@@ -1007,7 +1110,8 @@ export default function AdminDashboard() {
               <span>Showing <strong>{filteredProducts.length}</strong> of {products.length} item(s)</span>
               {activeTab === 'inventory' && (
                 <span>
-                  Stock Value (shown): <strong>{formatINR(filteredInventoryValue)}</strong>
+                  Stock Value (Purchase Cost): <strong style={{ color: 'var(--green-dark)' }}>{formatINR(stockValuationShown.atCost)}</strong>
+                  {' '}| At Sale Price: <strong>{formatINR(stockValuationShown.atSale)}</strong>
                 </span>
               )}
             </div>
@@ -1026,7 +1130,7 @@ export default function AdminDashboard() {
                   style={{ marginLeft: '8px' }}
                   onClick={handleOpenNew}
                 >
-                  + Add New Product
+                  + Add Product
                 </button>
               </div>
             ) : (
@@ -1036,7 +1140,7 @@ export default function AdminDashboard() {
                     <th>Photo / SKU</th>
                     <th>Product</th>
                     <th>Category</th>
-                    <th>Price</th>
+                    <th>Cost / Sale Price</th>
                     <th>Stock</th>
                     <th>Actions</th>
                   </tr>
@@ -1071,11 +1175,9 @@ export default function AdminDashboard() {
                       <td>{p.category}</td>
                       <td>
                         <strong>{formatINR(p.price)}</strong>
-                        {p.mrp > p.price && (
-                          <div style={{ fontSize: '0.74rem', color: 'var(--text-light)', textDecoration: 'line-through' }}>
-                            {formatINR(p.mrp)}
-                          </div>
-                        )}
+                        <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                          Cost: {p.purchasePrice ? formatINR(p.purchasePrice) : 'Not set'}
+                        </div>
                       </td>
                       <td>
                         <span className={`status-pill ${p.stock <= 0 ? 'status-out' : p.stock <= 10 ? 'status-low' : 'status-ok'}`}>
@@ -1108,7 +1210,7 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* TAB 2: Inventory Control */}
+        {/* TAB 2: Inventory Control & 1-Click Stock Value */}
         {activeTab === 'inventory' && (
           <div className="table-wrap">
             {filteredProducts.length === 0 ? (
@@ -1121,7 +1223,7 @@ export default function AdminDashboard() {
                   <tr>
                     <th>Product</th>
                     <th>Category</th>
-                    <th>Status</th>
+                    <th>Stock Value (Cost)</th>
                     <th>Current Stock</th>
                     <th>Quick Adjust / Set Exact</th>
                   </tr>
@@ -1130,8 +1232,7 @@ export default function AdminDashboard() {
                   {filteredProducts.map((p) => {
                     const statusClass =
                       p.stock <= 0 ? 'status-out' : p.stock <= 10 ? 'status-low' : 'status-ok';
-                    const statusLabel =
-                      p.stock <= 0 ? 'Out of Stock' : p.stock <= 10 ? 'Low Stock' : 'Healthy';
+                    const itemCostVal = Math.max(0, Number(p.stock) || 0) * (Number(p.purchasePrice) || 0);
                     return (
                       <tr key={p.id}>
                         <td>
@@ -1142,10 +1243,13 @@ export default function AdminDashboard() {
                         </td>
                         <td>{p.category}</td>
                         <td>
-                          <span className={`status-pill ${statusClass}`}>{statusLabel}</span>
+                          <strong>{formatINR(itemCostVal)}</strong>
+                          <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                            @{formatINR(p.purchasePrice || 0)} cost
+                          </div>
                         </td>
                         <td>
-                          <strong>{p.stock}</strong> units
+                          <span className={`status-pill ${statusClass}`}>{p.stock} units</span>
                         </td>
                         <td>
                           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -1266,7 +1370,7 @@ export default function AdminDashboard() {
                       const hasPaidInfo =
                         o.paidAmount !== undefined && o.paidAmount !== null && o.paidAmount !== '';
                       const balanceDue = hasPaidInfo
-                        ? Math.max(0, Number(o.total) - Number(o.paidAmount))
+                        ? Math.max(0, Number(o.total) - Number(o.paidAmount) - Number(o.returnCreditApplied || 0))
                         : 0;
                       return (
                         <tr key={o.id}>
@@ -1299,6 +1403,11 @@ export default function AdminDashboard() {
                             {o.discount > 0 && (
                               <div style={{ fontSize: '0.74rem', color: 'var(--green-dark)' }}>
                                 Disc: -{formatINR(o.discount)}
+                              </div>
+                            )}
+                            {Number(o.returnCreditApplied || 0) > 0 && (
+                              <div style={{ fontSize: '0.74rem', color: 'var(--green-dark)' }}>
+                                Ret Credit: -{formatINR(o.returnCreditApplied)}
                               </div>
                             )}
                             {balanceDue > 0 && (
@@ -1355,7 +1464,7 @@ export default function AdminDashboard() {
                                 type="button"
                                 className="btn btn-danger btn-sm"
                                 onClick={() => handleDeleteOrder(o)}
-                                title="Delete bill/order"
+                                title="Delete bill/order (Requires Owner Password)"
                               >
                                 Del
                               </button>
@@ -1371,13 +1480,46 @@ export default function AdminDashboard() {
           </>
         )}
 
-        {/* TAB 4: Khata / Udhaar Ledger */}
+        {/* TAB 4: Khata / Debtor Ledger */}
         {activeTab === 'khata' && (
           <KhataTab
             orders={adminOrders}
+            returns={adminReturns}
             onRecordPayments={recordKhataPaymentsAdmin}
             onOpenBill={(id) => setActiveBillOrderId(id)}
             onOpenQr={(amount, note) => setQrModalData({ amount, note })}
+            showToast={showToast}
+          />
+        )}
+
+        {/* TAB 5: Cash Book, Day Book, Purchases & Sales Returns */}
+        {activeTab === 'cashbook' && (
+          <CashBookTab
+            products={products}
+            orders={adminOrders}
+            purchases={adminPurchases}
+            returns={adminReturns}
+            expenses={adminExpenses}
+            onSaveExpense={saveExpenseAdmin}
+            onDeleteExpense={deleteExpenseAdmin}
+            onCreatePurchase={createPurchaseAdmin}
+            onUpdatePurchasePayment={updatePurchasePaymentAdmin}
+            onDeletePurchase={deletePurchaseAdmin}
+            onCreateReturn={createSalesReturnAdmin}
+            onDeleteReturn={deleteReturnAdmin}
+            requireOwnerAuth={requireOwnerAuth}
+            showToast={showToast}
+          />
+        )}
+
+        {/* TAB 6: Reports, Profit Charts & Balance Sheet */}
+        {activeTab === 'reports' && (
+          <ReportsTab
+            products={products}
+            orders={adminOrders}
+            purchases={adminPurchases}
+            returns={adminReturns}
+            expenses={adminExpenses}
             showToast={showToast}
           />
         )}
@@ -1408,6 +1550,19 @@ export default function AdminDashboard() {
           initialNote={qrModalData.note}
           onClose={() => setQrModalData(null)}
           showToast={showToast}
+        />
+      )}
+
+      {pendingLockedAction && (
+        <OwnerLockModal
+          ownerPasswordSet={ownerPasswordSet}
+          actionLabel={pendingLockedAction.label}
+          onVerify={setupOrVerifyOwnerPassword}
+          onClose={(verified) => {
+            const cb = pendingLockedAction.callback;
+            setPendingLockedAction(null);
+            if (verified && cb) cb();
+          }}
         />
       )}
     </div>
