@@ -35,7 +35,6 @@ export default function CounterBillModal({
   const [billDiscount, setBillDiscount] = useState('0');
   const [deliveryFee, setDeliveryFee] = useState('0');
 
-  // Split Payment State: 'cash' | 'upi' | 'split' | 'udhaar' | 'pending'
   const [payPreset, setPayPreset] = useState('cash');
   const [cashInput, setCashInput] = useState('');
   const [upiInput, setUpiInput] = useState('');
@@ -46,7 +45,6 @@ export default function CounterBillModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
-  // Customer Preview Modal (Show Total & QR Before Saving!)
   const [showCustomerPreview, setShowCustomerPreview] = useState(false);
   const [previewQrUrl, setPreviewQrUrl] = useState('');
 
@@ -153,6 +151,38 @@ export default function CounterBillModal({
     searchInputRef.current?.focus();
   };
 
+  // Direct Enter-to-Add for items NOT in catalog -> jumps right to Rate box!
+  const addQuickCustomItem = (rawName) => {
+    const cleanName = rawName.trim();
+    if (!cleanName) return;
+    setError('');
+    const newIdx = billItems.length;
+    setBillItems((prev) => [
+      ...prev,
+      {
+        productId: `custom-${Date.now()}`,
+        sku: 'CUSTOM',
+        name: cleanName,
+        unit: '1 Piece',
+        price: '',
+        costPrice: 0,
+        itemDiscount: 0,
+        quantity: 1,
+        isCustom: true,
+      },
+    ]);
+    setActiveRowIdx(newIdx);
+    setItemSearch('');
+    setHighlightIdx(0);
+    setTimeout(() => {
+      const rateEl = rateRefs.current[newIdx];
+      if (rateEl) {
+        rateEl.focus();
+        rateEl.select();
+      }
+    }, 30);
+  };
+
   const addCustomItem = () => {
     setError('');
     const priceNum = Number(customPrice);
@@ -228,7 +258,6 @@ export default function CounterBillModal({
   const deliveryNum = Math.max(0, Number(deliveryFee) || 0);
   const total = Math.max(0, subtotalAfterItemDisc - billDiscountNum + deliveryNum);
 
-  // Split Cash + UPI calculations
   let cashTendered = 0;
   let upiTendered = 0;
   if (payPreset === 'cash') {
@@ -244,12 +273,10 @@ export default function CounterBillModal({
   const changeToReturn = payPreset === 'pending' ? 0 : Math.max(0, totalTendered - total);
   const balanceDue = payPreset === 'pending' ? total : Math.max(0, total - totalTendered);
 
-  // Actual money applied into cash drawer vs UPI bank (subtract change returned from cash)
   const netCashApplied = Math.max(0, Math.min(total, cashTendered - changeToReturn));
   const netUpiApplied = Math.max(0, Math.min(total - netCashApplied, upiTendered));
   const totalPaidApplied = netCashApplied + netUpiApplied;
 
-  // Generate QR for Show Total & QR Preview Modal
   useEffect(() => {
     if (!showCustomerPreview || total <= 0) return;
     let active = true;
@@ -290,6 +317,13 @@ export default function CounterBillModal({
       setError('Add at least one item to create a bill.');
       return;
     }
+    const missingRateIdx = billItems.findIndex((i) => i.price === '' || Number(i.price) <= 0);
+    if (missingRateIdx !== -1) {
+      setError(`Please enter a selling rate (₹) for "${billItems[missingRateIdx].name}".`);
+      setActiveRowIdx(missingRateIdx);
+      setTimeout(() => rateRefs.current[missingRateIdx]?.focus(), 30);
+      return;
+    }
     if (total <= 0) {
       setError('Bill total must be greater than ₹0.');
       return;
@@ -318,7 +352,7 @@ export default function CounterBillModal({
         return {
           productId: i.productId,
           name: i.name,
-          unit: i.unit,
+          unit: i.unit || '1 Piece',
           price: Math.round(effectiveUnitRate * 100) / 100,
           originalRate: rawRate,
           itemDiscount: itemDisc,
@@ -425,6 +459,8 @@ export default function CounterBillModal({
       if (matchingCatalog.length > 0) {
         const picked = matchingCatalog[highlightIdx] || matchingCatalog[0];
         addCatalogItem(picked);
+      } else if (itemSearch.trim()) {
+        addQuickCustomItem(itemSearch);
       }
     }
   };
@@ -446,21 +482,22 @@ export default function CounterBillModal({
           flex: 1;
           min-height: 0;
           display: grid;
-          grid-template-columns: 1fr 370px;
-          gap: 12px;
-          padding: 12px;
+          grid-template-columns: 1fr 365px;
+          gap: 10px;
+          padding: 10px;
         }
         .pos-left-col {
           display: flex;
           flex-direction: column;
           min-height: 0;
-          gap: 10px;
+          gap: 8px;
         }
         .pos-right-col {
           display: flex;
           flex-direction: column;
-          gap: 10px;
+          gap: 8px;
           overflow-y: auto;
+          align-content: start;
         }
         @media (max-width: 960px) {
           .pos-main-grid {
@@ -478,7 +515,7 @@ export default function CounterBillModal({
         style={{
           background: '#141816',
           color: '#ffffff',
-          padding: '10px 16px',
+          padding: '8px 16px',
           display: 'flex',
           flexWrap: 'wrap',
           justifyContent: 'space-between',
@@ -488,10 +525,10 @@ export default function CounterBillModal({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <strong style={{ fontSize: '1.05rem', color: '#86efac' }}>
+          <strong style={{ fontSize: '1.02rem', color: '#86efac' }}>
             DEWASI MART &mdash; Counter POS
           </strong>
-          <span style={{ fontSize: '0.78rem', color: '#cbd5cf' }}>
+          <span style={{ fontSize: '0.76rem', color: '#cbd5cf' }}>
             {new Date().toLocaleDateString('en-IN')}
           </span>
         </div>
@@ -521,7 +558,7 @@ export default function CounterBillModal({
       </header>
 
       {error && (
-        <div className="alert alert-error" style={{ margin: '10px 12px 0' }}>
+        <div className="alert alert-error" style={{ margin: '8px 10px 0' }}>
           {error}
         </div>
       )}
@@ -529,40 +566,50 @@ export default function CounterBillModal({
       <div className="pos-main-grid">
         {/* LEFT COLUMN */}
         <div className="pos-left-col">
-          <div className="card-box" style={{ padding: '12px' }}>
+          <div className="card-box" style={{ padding: '10px 12px' }}>
             <input
               ref={searchInputRef}
               autoFocus
               className="input-control"
-              style={{ fontSize: '0.96rem', padding: '11px 14px', borderColor: 'var(--green)' }}
-              placeholder="Scan or search item by name or SKU and press Enter..."
+              style={{ fontSize: '0.95rem', padding: '10px 13px', borderColor: 'var(--green)' }}
+              placeholder="Search item or type any non-catalog item name and press Enter..."
               value={itemSearch}
               onChange={(e) => setItemSearch(e.target.value)}
               onKeyDown={handleSearchKeyDown}
             />
-            {matchingCatalog.length > 0 ? (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
-                {matchingCatalog.map((p, idx) => {
-                  const isSelected = idx === highlightIdx;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-secondary'}`}
-                      onClick={() => addCatalogItem(p)}
-                      style={{ fontSize: '0.78rem' }}
-                    >
-                      {isSelected ? '↵ ' : '+ '}
-                      {p.name} ({formatINR(p.price)} | Stock: {p.stock})
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '6px' }}>
-                No catalog match for &ldquo;{itemSearch}&rdquo;. Use Loose Item below.
-              </div>
-            )}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px', alignItems: 'center' }}>
+              {matchingCatalog.map((p, idx) => {
+                const isSelected = idx === highlightIdx;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-secondary'}`}
+                    onClick={() => addCatalogItem(p)}
+                    style={{ fontSize: '0.78rem' }}
+                  >
+                    {isSelected ? '↵ ' : '+ '}
+                    {p.name} ({formatINR(p.price)} | Stock: {p.stock})
+                  </button>
+                );
+              })}
+
+              {itemSearch.trim() && (
+                <button
+                  type="button"
+                  className={`btn btn-sm ${matchingCatalog.length === 0 ? 'btn-primary' : 'btn-secondary'}`}
+                  style={
+                    matchingCatalog.length > 0
+                      ? { fontSize: '0.78rem', borderStyle: 'dashed', borderColor: 'var(--green)' }
+                      : { fontSize: '0.82rem' }
+                  }
+                  onClick={() => addQuickCustomItem(itemSearch)}
+                >
+                  {matchingCatalog.length === 0 ? '↵ Press Enter to add ' : '+ Add Custom '}
+                  &ldquo;{itemSearch.trim()}&rdquo; (Not in list)
+                </button>
+              )}
+            </div>
           </div>
 
           <div
@@ -572,10 +619,10 @@ export default function CounterBillModal({
             {billItems.length === 0 ? (
               <div style={{ padding: '44px 20px', textAlign: 'center', color: 'var(--text-muted)' }}>
                 <strong style={{ display: 'block', marginBottom: '4px' }}>Ready for Billing</strong>
-                Search above and press <strong>Enter</strong> to add your first item.
+                Type any item name above (catalog or non-catalog) and press <strong>Enter</strong>.
               </div>
             ) : (
-              <table className="data-table" style={{ minWidth: '640px' }}>
+              <table className="data-table" style={{ minWidth: '660px' }}>
                 <thead>
                   <tr>
                     <th>#</th>
@@ -591,6 +638,7 @@ export default function CounterBillModal({
                 <tbody>
                   {billItems.map((item, idx) => {
                     const isActive = idx === activeRowIdx;
+                    const needsRate = item.price === '' || Number(item.price) <= 0;
                     const lineAmt = Math.max(
                       0,
                       (Number(item.price) || 0) * Math.max(1, Number(item.quantity) || 1) -
@@ -617,10 +665,25 @@ export default function CounterBillModal({
                             type="number"
                             min="1"
                             className="input-control"
-                            style={{ width: '70px', padding: '5px 7px', fontWeight: 700 }}
+                            style={{ width: '68px', padding: '5px 7px', fontWeight: 700 }}
                             value={item.quantity}
                             onChange={(e) => updateLine(idx, 'quantity', e.target.value)}
                             onFocus={(e) => e.target.select()}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                if (needsRate) rateRefs.current[idx]?.focus();
+                                else searchInputRef.current?.focus();
+                              }
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            className="input-control"
+                            style={{ width: '82px', padding: '5px 7px', fontSize: '0.8rem' }}
+                            value={item.unit}
+                            onChange={(e) => updateLine(idx, 'unit', e.target.value)}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') {
                                 e.preventDefault();
@@ -629,7 +692,6 @@ export default function CounterBillModal({
                             }}
                           />
                         </td>
-                        <td>{item.unit}</td>
                         <td>
                           <input
                             ref={(el) => {
@@ -637,8 +699,14 @@ export default function CounterBillModal({
                             }}
                             type="number"
                             min="0"
+                            placeholder="Rate ₹"
                             className="input-control"
-                            style={{ width: '88px', padding: '5px 7px' }}
+                            style={{
+                              width: '88px',
+                              padding: '5px 7px',
+                              fontWeight: needsRate ? 700 : 500,
+                              borderColor: needsRate ? 'var(--danger)' : undefined,
+                            }}
                             value={item.price}
                             onChange={(e) => updateLine(idx, 'price', e.target.value)}
                             onFocus={(e) => e.target.select()}
@@ -658,7 +726,7 @@ export default function CounterBillModal({
                             type="number"
                             min="0"
                             className="input-control"
-                            style={{ width: '74px', padding: '5px 7px' }}
+                            style={{ width: '72px', padding: '5px 7px' }}
                             value={item.itemDiscount}
                             onChange={(e) => updateLine(idx, 'itemDiscount', e.target.value)}
                             onFocus={(e) => e.target.select()}
@@ -693,14 +761,14 @@ export default function CounterBillModal({
             )}
           </div>
 
-          <div className="card-box" style={{ padding: '10px 12px' }}>
+          <div className="card-box" style={{ padding: '8px 12px' }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
               <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)' }}>
-                Loose Item:
+                Quick Custom:
               </span>
               <input
                 className="input-control"
-                style={{ flex: '2 1 150px', padding: '6px 9px', fontSize: '0.84rem' }}
+                style={{ flex: '2 1 140px', padding: '5px 8px', fontSize: '0.82rem' }}
                 placeholder="Item name (e.g., Nails 2 inch)"
                 value={customName}
                 onChange={(e) => setCustomName(e.target.value)}
@@ -713,7 +781,7 @@ export default function CounterBillModal({
               />
               <input
                 className="input-control"
-                style={{ width: '84px', padding: '6px 9px', fontSize: '0.84rem' }}
+                style={{ width: '80px', padding: '5px 8px', fontSize: '0.82rem' }}
                 placeholder="Unit"
                 value={customUnit}
                 onChange={(e) => setCustomUnit(e.target.value)}
@@ -721,7 +789,7 @@ export default function CounterBillModal({
               <input
                 type="number"
                 className="input-control"
-                style={{ width: '84px', padding: '6px 9px', fontSize: '0.84rem' }}
+                style={{ width: '82px', padding: '5px 8px', fontSize: '0.82rem' }}
                 placeholder="Rate ₹"
                 value={customPrice}
                 onChange={(e) => setCustomPrice(e.target.value)}
@@ -735,7 +803,7 @@ export default function CounterBillModal({
               <input
                 type="number"
                 className="input-control"
-                style={{ width: '80px', padding: '6px 9px', fontSize: '0.84rem' }}
+                style={{ width: '76px', padding: '5px 8px', fontSize: '0.82rem' }}
                 placeholder="Cost ₹"
                 value={customCost}
                 onChange={(e) => setCustomCost(e.target.value)}
@@ -744,7 +812,7 @@ export default function CounterBillModal({
                 type="number"
                 min="1"
                 className="input-control"
-                style={{ width: '62px', padding: '6px 9px', fontSize: '0.84rem' }}
+                style={{ width: '58px', padding: '5px 8px', fontSize: '0.82rem' }}
                 placeholder="Qty"
                 value={customQty}
                 onChange={(e) => setCustomQty(e.target.value)}
@@ -812,18 +880,18 @@ export default function CounterBillModal({
           </div>
         </div>
 
-        {/* RIGHT COLUMN */}
+        {/* RIGHT COLUMN (Compact so Customer Name is always visible without scroll clipping) */}
         <div className="pos-right-col">
-          <div className="card-box" style={{ padding: '14px' }}>
-            <strong style={{ fontSize: '0.88rem', display: 'block', marginBottom: '8px' }}>
-              Customer Details [Alt+C]
+          <div className="card-box" style={{ padding: '10px 12px' }}>
+            <strong style={{ fontSize: '0.84rem', display: 'block', marginBottom: '6px' }}>
+              Customer [Alt+C]
             </strong>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
               <input
                 ref={custInputRef}
                 className="input-control"
-                style={{ padding: '7px 10px', fontSize: '0.86rem' }}
-                placeholder="Customer Name (Walk-in)"
+                style={{ padding: '6px 8px', fontSize: '0.82rem' }}
+                placeholder="Name (Walk-in)"
                 value={custName}
                 onChange={(e) => setCustName(e.target.value)}
               />
@@ -831,77 +899,72 @@ export default function CounterBillModal({
                 className="input-control"
                 type="tel"
                 maxLength={10}
-                style={{ padding: '7px 10px', fontSize: '0.86rem' }}
-                placeholder="10-digit WhatsApp / Phone"
+                style={{ padding: '6px 8px', fontSize: '0.82rem' }}
+                placeholder="10-digit Phone"
                 value={custPhone}
                 onChange={(e) => setCustPhone(e.target.value)}
               />
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                <input
-                  className="input-control"
-                  style={{ padding: '7px 10px', fontSize: '0.84rem' }}
-                  placeholder="Village"
-                  value={custVillage}
-                  onChange={(e) => setCustVillage(e.target.value)}
-                />
-                <input
-                  className="input-control"
-                  style={{ padding: '7px 10px', fontSize: '0.84rem' }}
-                  placeholder="Address"
-                  value={custAddress}
-                  onChange={(e) => setCustAddress(e.target.value)}
-                />
-              </div>
-
-              {matchingCustomers.length > 0 && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '2px' }}>
-                  <span style={{ fontSize: '0.72rem', color: 'var(--green-dark)', fontWeight: 700 }}>
-                    Tap Returning Customer:
-                  </span>
-                  {matchingCustomers.map((c) => (
-                    <button
-                      key={`${c.name}-${c.phone}`}
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      style={{ justifyContent: 'flex-start', fontSize: '0.78rem', padding: '5px 8px' }}
-                      onClick={() => pickCustomer(c)}
-                    >
-                      {c.name} ({c.phone || c.village})
-                    </button>
-                  ))}
-                </div>
-              )}
+              <input
+                className="input-control"
+                style={{ padding: '6px 8px', fontSize: '0.8rem' }}
+                placeholder="Village"
+                value={custVillage}
+                onChange={(e) => setCustVillage(e.target.value)}
+              />
+              <input
+                className="input-control"
+                style={{ padding: '6px 8px', fontSize: '0.8rem' }}
+                placeholder="Address"
+                value={custAddress}
+                onChange={(e) => setCustAddress(e.target.value)}
+              />
             </div>
+
+            {matchingCustomers.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '6px' }}>
+                {matchingCustomers.map((c) => (
+                  <button
+                    key={`${c.name}-${c.phone}`}
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    style={{ fontSize: '0.74rem', padding: '4px 7px' }}
+                    onClick={() => pickCustomer(c)}
+                  >
+                    {c.name} ({c.phone || c.village})
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
-          <div className="card-box" style={{ padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+          <div className="card-box" style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
               <span>Items: {billItems.length} | Qty: {totalQty}</span>
               <span>Subtotal: {formatINR(rawItemsSubtotal)}</span>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
               <div className="form-field">
-                <label style={{ fontSize: '0.76rem' }}>Bill Discount ₹ [F9]</label>
+                <label style={{ fontSize: '0.74rem' }}>Bill Discount ₹ [F9]</label>
                 <input
                   ref={billDiscInputRef}
                   type="number"
                   min="0"
                   className="input-control"
-                  style={{ padding: '6px 8px' }}
+                  style={{ padding: '5px 8px', fontSize: '0.84rem' }}
                   value={billDiscount}
                   onChange={(e) => setBillDiscount(e.target.value)}
                   onFocus={(e) => e.target.select()}
                 />
               </div>
               <div className="form-field">
-                <label style={{ fontSize: '0.76rem' }}>Delivery ₹ [F8]</label>
+                <label style={{ fontSize: '0.74rem' }}>Delivery ₹ [F8]</label>
                 <input
                   ref={deliveryInputRef}
                   type="number"
                   min="0"
                   className="input-control"
-                  style={{ padding: '6px 8px' }}
+                  style={{ padding: '5px 8px', fontSize: '0.84rem' }}
                   value={deliveryFee}
                   onChange={(e) => setDeliveryFee(e.target.value)}
                   onFocus={(e) => e.target.select()}
@@ -914,35 +977,34 @@ export default function CounterBillModal({
                 background: 'var(--green-soft)',
                 border: '1px solid var(--green-border)',
                 borderRadius: '8px',
-                padding: '10px 12px',
+                padding: '8px 12px',
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
               }}
             >
               <div>
-                <strong style={{ fontSize: '0.9rem', color: 'var(--green-dark)' }}>TOTAL</strong>
+                <strong style={{ fontSize: '0.88rem', color: 'var(--green-dark)' }}>TOTAL</strong>
                 {totalDiscount > 0 && (
                   <div style={{ fontSize: '0.72rem', color: 'var(--green-dark)' }}>
-                    Total Disc: -{formatINR(totalDiscount)}
+                    Disc: -{formatINR(totalDiscount)}
                   </div>
                 )}
               </div>
-              <strong style={{ fontSize: '1.45rem', color: 'var(--green-dark)' }}>
+              <strong style={{ fontSize: '1.35rem', color: 'var(--green-dark)' }}>
                 {formatINR(total)}
               </strong>
             </div>
 
-            {/* Payment Quick Presets (Cash / UPI / Split / Udhaar / Pending) */}
             <div>
-              <label style={{ fontSize: '0.76rem', fontWeight: 700, display: 'block', marginBottom: '6px' }}>
-                Payment Received (Supports Cash + UPI Split)
+              <label style={{ fontSize: '0.74rem', fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                Payment Received (Split Cash + UPI)
               </label>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '5px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '4px' }}>
                 <button
                   type="button"
                   className={`btn btn-sm ${payPreset === 'cash' ? 'btn-primary' : 'btn-secondary'}`}
-                  style={{ padding: '6px 4px', fontSize: '0.74rem' }}
+                  style={{ padding: '5px 4px', fontSize: '0.73rem' }}
                   onClick={() => setPayPreset('cash')}
                 >
                   All Cash
@@ -950,7 +1012,7 @@ export default function CounterBillModal({
                 <button
                   type="button"
                   className={`btn btn-sm ${payPreset === 'upi' ? 'btn-primary' : 'btn-secondary'}`}
-                  style={{ padding: '6px 4px', fontSize: '0.74rem' }}
+                  style={{ padding: '5px 4px', fontSize: '0.73rem' }}
                   onClick={() => setPayPreset('upi')}
                 >
                   All UPI
@@ -958,7 +1020,7 @@ export default function CounterBillModal({
                 <button
                   type="button"
                   className={`btn btn-sm ${payPreset === 'split' ? 'btn-primary' : 'btn-secondary'}`}
-                  style={{ padding: '6px 4px', fontSize: '0.74rem' }}
+                  style={{ padding: '5px 4px', fontSize: '0.73rem' }}
                   onClick={() => {
                     setPayPreset('split');
                     if (!cashInput && !upiInput) {
@@ -973,7 +1035,7 @@ export default function CounterBillModal({
                 <button
                   type="button"
                   className={`btn btn-sm ${payPreset === 'udhaar' ? 'btn-danger' : 'btn-secondary'}`}
-                  style={{ padding: '6px 4px', fontSize: '0.74rem' }}
+                  style={{ padding: '5px 4px', fontSize: '0.73rem' }}
                   onClick={() => setPayPreset('udhaar')}
                 >
                   Udhaar
@@ -982,26 +1044,26 @@ export default function CounterBillModal({
             </div>
 
             {payPreset === 'split' && (
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
                 <div className="form-field">
-                  <label style={{ fontSize: '0.75rem' }}>Cash Paid (₹)</label>
+                  <label style={{ fontSize: '0.73rem' }}>Cash Paid (₹)</label>
                   <input
                     type="number"
                     min="0"
                     className="input-control"
-                    style={{ padding: '6px 8px', fontWeight: 700 }}
+                    style={{ padding: '5px 8px', fontWeight: 700 }}
                     value={cashInput}
                     onChange={(e) => setCashInput(e.target.value)}
                     onFocus={(e) => e.target.select()}
                   />
                 </div>
                 <div className="form-field">
-                  <label style={{ fontSize: '0.75rem' }}>UPI / Bank Paid (₹)</label>
+                  <label style={{ fontSize: '0.73rem' }}>UPI / Bank Paid (₹)</label>
                   <input
                     type="number"
                     min="0"
                     className="input-control"
-                    style={{ padding: '6px 8px', fontWeight: 700 }}
+                    style={{ padding: '5px 8px', fontWeight: 700 }}
                     value={upiInput}
                     onChange={(e) => setUpiInput(e.target.value)}
                     onFocus={(e) => e.target.select()}
@@ -1014,9 +1076,9 @@ export default function CounterBillModal({
               style={{
                 display: 'flex',
                 justifyContent: 'space-between',
-                fontSize: '0.84rem',
+                fontSize: '0.82rem',
                 fontWeight: 700,
-                padding: '6px 8px',
+                padding: '5px 8px',
                 borderRadius: '6px',
                 background: balanceDue > 0 ? 'var(--danger-soft)' : 'var(--surface)',
                 color: balanceDue > 0 ? 'var(--danger)' : 'var(--text)',
@@ -1034,10 +1096,10 @@ export default function CounterBillModal({
               )}
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
               <select
                 className="select-control"
-                style={{ padding: '6px 8px', fontSize: '0.82rem' }}
+                style={{ padding: '5px 8px', fontSize: '0.8rem' }}
                 value={status}
                 onChange={(e) => setStatus(e.target.value)}
               >
@@ -1048,14 +1110,14 @@ export default function CounterBillModal({
               <input
                 ref={notesInputRef}
                 className="input-control"
-                style={{ padding: '6px 8px', fontSize: '0.82rem' }}
+                style={{ padding: '5px 8px', fontSize: '0.8rem' }}
                 placeholder="Remarks [Alt+R]"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
               />
             </div>
 
-            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.78rem' }}>
               <input
                 type="checkbox"
                 checked={deductStock}
@@ -1067,7 +1129,7 @@ export default function CounterBillModal({
             <button
               type="button"
               className="btn btn-primary btn-full"
-              style={{ padding: '11px' }}
+              style={{ padding: '10px' }}
               disabled={saving}
               onClick={() => submitBill(true, false)}
             >
@@ -1080,7 +1142,6 @@ export default function CounterBillModal({
                 className="btn btn-secondary btn-sm"
                 disabled={saving}
                 onClick={() => submitBill(true, true)}
-                title="Customer wants to see bill first before deciding Cash/UPI/Udhaar"
               >
                 Save as Unpaid Bill
               </button>
@@ -1097,7 +1158,7 @@ export default function CounterBillModal({
         </div>
       </div>
 
-      {/* Customer Screen Preview Modal (Show Total & QR BEFORE Saving!) */}
+      {/* Customer Screen Preview Modal */}
       {showCustomerPreview && (
         <div
           style={{
