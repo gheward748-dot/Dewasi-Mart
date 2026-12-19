@@ -48,7 +48,6 @@ export function buildInvoicePdfDoc(order) {
   const contentW = pageW - margin * 2;
   let y = 40;
 
-  // Brand Header
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(20);
   doc.setTextColor(21, 128, 61);
@@ -91,7 +90,6 @@ export function buildInvoicePdfDoc(order) {
   doc.line(margin, y, pageW - margin, y);
   y += 16;
 
-  // Customer Info Box
   const custName = order.customer?.name || 'Walk-in Customer';
   const custPhone = order.customer?.phone || '-';
   const custAddrParts = [
@@ -127,7 +125,6 @@ export function buildInvoicePdfDoc(order) {
 
   y += boxH + 16;
 
-  // Table Columns
   const colX = {
     idx: margin + 8,
     item: margin + 32,
@@ -153,7 +150,6 @@ export function buildInvoicePdfDoc(order) {
 
   y = drawTableHeader(y);
 
-  // Item Rows
   (order.items || []).forEach((item, idx) => {
     const nameLines = doc.splitTextToSize(item.name || 'Item', 245);
     const unitLine = item.unit ? `(${item.unit})` : '';
@@ -204,13 +200,14 @@ export function buildInvoicePdfDoc(order) {
   const deliveryFee = Number(order.deliveryFee) || 0;
   const subtotal = Number(order.subtotal) || 0;
   const total = Number(order.total) || 0;
+  const returnCredit = Number(order.returnCreditApplied) || 0;
   const paidAmount =
     order.paidAmount !== undefined && order.paidAmount !== null && order.paidAmount !== ''
       ? Number(order.paidAmount)
       : null;
-  const balanceDue = paidAmount !== null ? Math.max(0, total - paidAmount) : null;
+  const balanceDue =
+    paidAmount !== null ? Math.max(0, total - paidAmount - returnCredit) : null;
 
-  // Words & Notes on Left
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.8);
   doc.setTextColor(90, 101, 95);
@@ -232,8 +229,12 @@ export function buildInvoicePdfDoc(order) {
     leftCursorY += 16 + noteWrap.length * 11;
   }
 
-  // Scannable Fixed-Amount UPI QR Card
-  const qrDetails = getOrderQrDetails(order);
+  // QR details using adjusted balance if returnCredit exists
+  const orderForQr = {
+    ...order,
+    paidAmount: paidAmount !== null ? paidAmount + returnCredit : order.paidAmount,
+  };
+  const qrDetails = getOrderQrDetails(orderForQr);
   const qrCardY = leftCursorY + 6;
   const qrCardH = 92;
   doc.setFillColor(248, 250, 249);
@@ -259,7 +260,6 @@ export function buildInvoicePdfDoc(order) {
   doc.text(`UPI ID: ${qrDetails.upiId}`, margin + 96, qrCardY + 56);
   doc.text('PhonePe | GPay | Paytm | BHIM', margin + 96, qrCardY + 70);
 
-  // Totals on Right
   let ty = y + 6;
   const labelX = pageW - margin - 115;
   const valX = pageW - margin;
@@ -295,6 +295,15 @@ export function buildInvoicePdfDoc(order) {
   doc.text('Total Payable:', labelX, ty, { align: 'right' });
   doc.text(formatPdfRs(total), valX, ty, { align: 'right' });
 
+  if (returnCredit > 0) {
+    ty += 16;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.8);
+    doc.setTextColor(21, 128, 61);
+    doc.text('Return Credit:', labelX, ty, { align: 'right' });
+    doc.text(`- ${formatPdfRs(returnCredit)}`, valX, ty, { align: 'right' });
+  }
+
   if (paidAmount !== null) {
     ty += 16;
     doc.setFont('helvetica', 'normal');
@@ -310,7 +319,6 @@ export function buildInvoicePdfDoc(order) {
     doc.text(formatPdfRs(balanceDue), valX, ty, { align: 'right' });
   }
 
-  // Footer
   const footerY = Math.max(ty + 48, qrCardY + qrCardH + 34, 775);
   doc.setDrawColor(226, 232, 228);
   doc.line(margin, footerY - 24, pageW - margin, footerY - 24);
@@ -366,6 +374,7 @@ export async function shareBillPdf(order, onNotify) {
     )
     .join('\n');
 
+  const returnCredit = Number(order.returnCreditApplied) || 0;
   const msg = [
     `*DEWASI MART - BILL RECEIPT*`,
     `Bill No: *${order.id}*`,
@@ -375,9 +384,10 @@ export async function shareBillPdf(order, onNotify) {
     ``,
     order.discount > 0 ? `Discount: - ${formatPdfRs(order.discount)}` : null,
     `*Total Payable: ${formatPdfRs(order.total)}*`,
+    returnCredit > 0 ? `Return Credit: - ${formatPdfRs(returnCredit)}` : null,
     order.paidAmount !== undefined && order.paidAmount !== null && order.paidAmount !== ''
       ? `Paid: ${formatPdfRs(order.paidAmount)} | Balance Due: ${formatPdfRs(
-          Math.max(0, Number(order.total) - Number(order.paidAmount))
+          Math.max(0, Number(order.total) - Number(order.paidAmount) - returnCredit)
         )}`
       : null,
     `Pay via UPI ID: ${STORE_UPI_ID}`,
@@ -399,4 +409,124 @@ export async function shareBillPdf(order, onNotify) {
   } else if (onNotify) {
     onNotify('PDF bill downloaded! Enter a valid 10-digit customer phone to open WhatsApp.');
   }
+}
+
+export function downloadLedgerPdf(account) {
+  const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+  const pageW = doc.internal.pageSize.getWidth();
+  const margin = 36;
+  const contentW = pageW - margin * 2;
+  let y = 40;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(18);
+  doc.setTextColor(21, 128, 61);
+  doc.text('DEWASI MART - PARTY STATEMENT / LEDGER', margin, y);
+
+  y += 16;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(90, 101, 95);
+  doc.text(
+    `${STORE_CONTACT_PLACEHOLDERS.address} | Phone: +91 ${STORE_CONTACT_PLACEHOLDERS.phone}`,
+    margin,
+    y
+  );
+
+  y += 12;
+  doc.setDrawColor(21, 128, 61);
+  doc.setLineWidth(1.2);
+  doc.line(margin, y, pageW - margin, y);
+  y += 16;
+
+  // Party Summary Card
+  doc.setFillColor(248, 250, 249);
+  doc.setDrawColor(226, 232, 228);
+  doc.roundedRect(margin, y, contentW, 56, 4, 4, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(27, 32, 29);
+  doc.text(`Party: ${account.name}`, margin + 10, y + 18);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.text(
+    `Phone: ${account.phone}  |  Village: ${account.village || '-'}`,
+    margin + 10,
+    y + 34
+  );
+  doc.text(`Statement Date: ${new Date().toLocaleDateString('en-IN')}`, margin + 10, y + 47);
+
+  doc.text(`Total Billed: ${formatPdfRs(account.totalBilled)}`, pageW - margin - 10, y + 18, {
+    align: 'right',
+  });
+  doc.text(`Paid + Returns: ${formatPdfRs(account.totalPaid + (account.totalReturned || 0))}`, pageW - margin - 10, y + 33, {
+    align: 'right',
+  });
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(account.totalDue > 0 ? 185 : 21, account.totalDue > 0 ? 28 : 128, account.totalDue > 0 ? 28 : 61);
+  doc.text(`Closing Balance Due: ${formatPdfRs(account.totalDue)}`, pageW - margin - 10, y + 48, {
+    align: 'right',
+  });
+
+  y += 72;
+
+  const col = {
+    date: margin + 6,
+    ref: margin + 70,
+    part: margin + 150,
+    dr: pageW - margin - 145,
+    cr: pageW - margin - 80,
+    bal: pageW - margin - 8,
+  };
+
+  const drawHead = (topY) => {
+    doc.setFillColor(241, 245, 242);
+    doc.setDrawColor(209, 217, 212);
+    doc.rect(margin, topY, contentW, 22, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.8);
+    doc.setTextColor(27, 32, 29);
+    doc.text('Date', col.date, topY + 14);
+    doc.text('Ref No.', col.ref, topY + 14);
+    doc.text('Particulars', col.part, topY + 14);
+    doc.text('Debit', col.dr, topY + 14, { align: 'right' });
+    doc.text('Credit', col.cr, topY + 14, { align: 'right' });
+    doc.text('Balance', col.bal, topY + 14, { align: 'right' });
+    return topY + 22;
+  };
+
+  y = drawHead(y);
+
+  (account.ledgerEntries || []).forEach((row) => {
+    const partLines = doc.splitTextToSize(row.particulars || '', 155);
+    const rowH = Math.max(22, partLines.length * 11 + 8);
+    if (y + rowH > 770) {
+      doc.addPage();
+      y = 40;
+      y = drawHead(y);
+    }
+
+    doc.setDrawColor(226, 232, 228);
+    doc.line(margin, y + rowH, pageW - margin, y + rowH);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(27, 32, 29);
+    doc.text(new Date(row.date).toLocaleDateString('en-IN'), col.date, y + 14);
+    doc.text(String(row.ref || ''), col.ref, y + 14);
+    doc.text(partLines, col.part, y + 13);
+
+    doc.text(row.debit > 0 ? formatPdfRs(row.debit) : '-', col.dr, y + 14, { align: 'right' });
+    doc.text(row.credit > 0 ? formatPdfRs(row.credit) : '-', col.cr, y + 14, { align: 'right' });
+    doc.setFont('helvetica', 'bold');
+    doc.text(`${formatPdfRs(row.runningBalance)} ${row.runningBalance > 0 ? 'Dr' : ''}`, col.bal, y + 14, {
+      align: 'right',
+    });
+
+    y += rowH;
+  });
+
+  const safeName = (account.name || 'Customer').replace(/[^a-zA-Z0-9]/g, '_');
+  doc.save(`Dewasi-Mart-Ledger-${safeName}.pdf`);
 }
