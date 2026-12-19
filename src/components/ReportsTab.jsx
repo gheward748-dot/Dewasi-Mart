@@ -1,4 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { jsPDF } from 'jspdf';
+import { STORE_CONTACT_PLACEHOLDERS } from '../data/demoData';
 import { formatINR } from '../context/StoreContext';
 
 function csvCell(value = '') {
@@ -19,15 +21,49 @@ function downloadCsv(filename, headers, rows) {
   URL.revokeObjectURL(url);
 }
 
+function formatPdfRs(amount) {
+  const formatted = new Intl.NumberFormat('en-IN', {
+    maximumFractionDigits: 0,
+  }).format(Math.round(Number(amount) || 0));
+  return `Rs. ${formatted}`;
+}
+
 export default function ReportsTab({
   products,
   orders,
   purchases,
   returns,
   expenses,
+  accountingSettings = {},
+  onSaveAccountingSettings,
   showToast,
 }) {
   const [subReport, setSubReport] = useState('overview');
+  const [editingAcct, setEditingAcct] = useState(false);
+  const [savingAcct, setSavingAcct] = useState(false);
+  const [acctForm, setAcctForm] = useState({
+    openingCash: String(accountingSettings.openingCash ?? 0),
+    openingBank: String(accountingSettings.openingBank ?? 0),
+    furnitureAssets: String(accountingSettings.furnitureAssets ?? 0),
+    equipmentAssets: String(accountingSettings.equipmentAssets ?? 0),
+    otherAssets: String(accountingSettings.otherAssets ?? 0),
+    bankLoans: String(accountingSettings.bankLoans ?? 0),
+    otherLiabilities: String(accountingSettings.otherLiabilities ?? 0),
+    openingCapital: String(accountingSettings.openingCapital ?? 0),
+  });
+
+  useEffect(() => {
+    setAcctForm({
+      openingCash: String(accountingSettings.openingCash ?? 0),
+      openingBank: String(accountingSettings.openingBank ?? 0),
+      furnitureAssets: String(accountingSettings.furnitureAssets ?? 0),
+      equipmentAssets: String(accountingSettings.equipmentAssets ?? 0),
+      otherAssets: String(accountingSettings.otherAssets ?? 0),
+      bankLoans: String(accountingSettings.bankLoans ?? 0),
+      otherLiabilities: String(accountingSettings.otherLiabilities ?? 0),
+      openingCapital: String(accountingSettings.openingCapital ?? 0),
+    });
+  }, [accountingSettings]);
 
   const productCostMap = useMemo(() => {
     const m = {};
@@ -199,8 +235,28 @@ export default function ReportsTab({
       .map((m) => ({ ...m, profit: m.sales - m.cost }));
   }, [activeOrders, productCostMap]);
 
+  // Top Stock Value items (where capital is locked)
+  const topStockLockedItems = useMemo(() => {
+    return products
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        stock: Number(p.stock) || 0,
+        purchasePrice: Number(p.purchasePrice) || 0,
+        value: Math.max(0, Number(p.stock) || 0) * (Number(p.purchasePrice) || 0),
+      }))
+      .filter((x) => x.value > 0)
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 5);
+  }, [products]);
+
+  // Complete Financial Statements + Accounting Ratios
   const financials = useMemo(() => {
     const grossSales = activeOrders.reduce((s, o) => s + (Number(o.total) || 0), 0);
+    const totalDiscountsGiven = activeOrders.reduce(
+      (s, o) => s + (Number(o.discount) || 0) + (Number(o.itemDiscountTotal) || 0),
+      0
+    );
     const netSales = Math.max(0, grossSales - totalSalesReturns);
 
     const grossCogs = activeOrders.reduce(
@@ -216,12 +272,23 @@ export default function ReportsTab({
     const netCogs = Math.max(0, grossCogs - totalReturnedCost);
     const grossProfit = netSales - netCogs;
 
-    const shopExpenses = expenses
+    const totalPurchases = purchases.reduce((s, p) => s + (Number(p.total) || 0), 0);
+
+    // Expense breakdown by category
+    const expenseByCategory = {};
+    let shopExpenses = 0;
+    expenses
       .filter((e) => e.type === 'Expense')
-      .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      .forEach((e) => {
+        const cat = e.category || 'Shop Expense';
+        const amt = Math.max(0, Number(e.amount) || 0);
+        expenseByCategory[cat] = (expenseByCategory[cat] || 0) + amt;
+        shopExpenses += amt;
+      });
 
     const netProfit = grossProfit - shopExpenses;
 
+    // Stock Valuation
     const stockAtCost = products.reduce(
       (s, p) => s + Math.max(0, Number(p.stock) || 0) * (Number(p.purchasePrice) || 0),
       0
@@ -231,13 +298,25 @@ export default function ReportsTab({
       0
     );
 
+    // Opening & Fixed Assets & Loans
+    const openingCash = Number(accountingSettings.openingCash) || 0;
+    const openingBank = Number(accountingSettings.openingBank) || 0;
+    const furnitureAssets = Number(accountingSettings.furnitureAssets) || 0;
+    const equipmentAssets = Number(accountingSettings.equipmentAssets) || 0;
+    const otherAssets = Number(accountingSettings.otherAssets) || 0;
+    const totalFixedAssets = furnitureAssets + equipmentAssets + otherAssets;
+
+    const bankLoans = Number(accountingSettings.bankLoans) || 0;
+    const otherLiabilities = Number(accountingSettings.otherLiabilities) || 0;
+    const openingCapital = Number(accountingSettings.openingCapital) || 0;
+
     const isBank = (str = '') => {
       const s = String(str).toLowerCase();
       return s.includes('upi') || s.includes('bank') || s.includes('gpay') || s.includes('phonepe');
     };
 
-    let cashInHand = 0;
-    let bankBalance = 0;
+    let cashInHand = openingCash;
+    let bankBalance = openingBank;
     let salesCashInflow = 0;
     let purchaseCashOutflow = 0;
     let returnCashOutflow = 0;
@@ -324,18 +403,66 @@ export default function ReportsTab({
       0
     );
 
-    const totalAssets = cashInHand + bankBalance + stockAtCost + receivablesUdhaar;
-    const netEquity = totalAssets - payablesSuppliers;
+    const totalCurrentAssets = cashInHand + bankBalance + stockAtCost + receivablesUdhaar;
+    const totalAssets = totalFixedAssets + totalCurrentAssets;
+
+    const totalCurrentLiabilities = payablesSuppliers;
+    const totalLongTermLiabilities = bankLoans + otherLiabilities;
+    const totalOutsideLiabilities = totalCurrentLiabilities + totalLongTermLiabilities;
+
+    const totalRecordedEquity = openingCapital + capitalIn + netProfit - ownerDrawings;
+    const openingStockAndAdjustment = totalAssets - totalOutsideLiabilities - totalRecordedEquity;
+    const totalOwnerEquity = totalRecordedEquity + openingStockAndAdjustment;
+
+    // --- FINANCIAL & RETAIL ACCOUNTING RATIOS ---
+    const grossMarginPct = netSales > 0 ? (grossProfit / netSales) * 100 : 0;
+    const netMarginPct = netSales > 0 ? (netProfit / netSales) * 100 : 0;
+    const expenseRatioPct = netSales > 0 ? (shopExpenses / netSales) * 100 : 0;
+
+    const currentRatio =
+      totalCurrentLiabilities > 0 ? totalCurrentAssets / totalCurrentLiabilities : null;
+    const quickAssets = cashInHand + bankBalance + receivablesUdhaar;
+    const quickRatio =
+      totalCurrentLiabilities > 0 ? quickAssets / totalCurrentLiabilities : null;
+    const workingCapital = totalCurrentAssets - totalCurrentLiabilities;
+
+    // Active business span in days (min 30 to avoid distorted new-shop turnover spikes)
+    const allDates = activeOrders.map((o) => new Date(o.createdAt).getTime()).filter(Boolean);
+    const earliestMs = allDates.length > 0 ? Math.min(...allDates) : Date.now();
+    const activeDays = Math.max(30, Math.round((Date.now() - earliestMs) / (1000 * 60 * 60 * 24)));
+
+    const inventoryTurnover = stockAtCost > 0 ? netCogs / stockAtCost : null;
+    const stockDays = netCogs > 0 ? (stockAtCost / netCogs) * activeDays : null;
+
+    const udhaarToSalesPct = netSales > 0 ? (receivablesUdhaar / netSales) * 100 : 0;
+    const debtorDays = netSales > 0 ? (receivablesUdhaar / netSales) * activeDays : null;
+
+    const capitalEmployed = Math.max(0, totalAssets - totalCurrentLiabilities);
+    const rocePct = capitalEmployed > 0 ? (netProfit / capitalEmployed) * 100 : 0;
+    const breakEvenSales = grossMarginPct > 0 ? shopExpenses / (grossMarginPct / 100) : null;
 
     return {
       grossSales,
+      totalDiscountsGiven,
+      totalSalesReturns,
       netSales,
       netCogs,
       grossProfit,
+      totalPurchases,
+      expenseByCategory,
       shopExpenses,
       netProfit,
       stockAtCost,
       stockAtSale,
+      openingCash,
+      openingBank,
+      furnitureAssets,
+      equipmentAssets,
+      otherAssets,
+      totalFixedAssets,
+      bankLoans,
+      otherLiabilities,
+      openingCapital,
       cashInHand,
       bankBalance,
       salesCashInflow,
@@ -345,35 +472,245 @@ export default function ReportsTab({
       ownerDrawings,
       receivablesUdhaar,
       payablesSuppliers,
+      totalCurrentAssets,
       totalAssets,
-      netEquity,
+      totalCurrentLiabilities,
+      totalLongTermLiabilities,
+      totalOutsideLiabilities,
+      openingStockAndAdjustment,
+      totalOwnerEquity,
+      // Ratios
+      grossMarginPct,
+      netMarginPct,
+      expenseRatioPct,
+      currentRatio,
+      quickRatio,
+      workingCapital,
+      activeDays,
+      inventoryTurnover,
+      stockDays,
+      udhaarToSalesPct,
+      debtorDays,
+      rocePct,
+      breakEvenSales,
     };
-  }, [activeOrders, totalSalesReturns, totalReturnedCost, productCostMap, expenses, products, purchases, returns, partyWiseRows]);
+  }, [
+    activeOrders,
+    totalSalesReturns,
+    totalReturnedCost,
+    productCostMap,
+    purchases,
+    expenses,
+    products,
+    accountingSettings,
+    partyWiseRows,
+  ]);
+
+  const handleSaveAcct = async (e) => {
+    e.preventDefault();
+    setSavingAcct(true);
+    try {
+      await onSaveAccountingSettings({
+        openingCash: Math.max(0, Number(acctForm.openingCash) || 0),
+        openingBank: Math.max(0, Number(acctForm.openingBank) || 0),
+        furnitureAssets: Math.max(0, Number(acctForm.furnitureAssets) || 0),
+        equipmentAssets: Math.max(0, Number(acctForm.equipmentAssets) || 0),
+        otherAssets: Math.max(0, Number(acctForm.otherAssets) || 0),
+        bankLoans: Math.max(0, Number(acctForm.bankLoans) || 0),
+        otherLiabilities: Math.max(0, Number(acctForm.otherLiabilities) || 0),
+        openingCapital: Math.max(0, Number(acctForm.openingCapital) || 0),
+      });
+      setEditingAcct(false);
+    } finally {
+      setSavingAcct(false);
+    }
+  };
+
+  const handleAutoBalanceCapital = () => {
+    const assetsSum =
+      (Number(acctForm.openingCash) || 0) +
+      (Number(acctForm.openingBank) || 0) +
+      (Number(acctForm.furnitureAssets) || 0) +
+      (Number(acctForm.equipmentAssets) || 0) +
+      (Number(acctForm.otherAssets) || 0);
+    const loansSum =
+      (Number(acctForm.bankLoans) || 0) + (Number(acctForm.otherLiabilities) || 0);
+    setAcctForm((prev) => ({
+      ...prev,
+      openingCapital: String(Math.max(0, assetsSum - loansSum)),
+    }));
+  };
+
+  const handleDownloadFinancialPdf = () => {
+    const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+    const pageW = doc.internal.pageSize.getWidth();
+    const margin = 36;
+    let y = 42;
+
+    const lineRow = (label, val, bold = false, indent = 0) => {
+      if (y > 770) {
+        doc.addPage();
+        y = 42;
+      }
+      doc.setFont('helvetica', bold ? 'bold' : 'normal');
+      doc.setFontSize(bold ? 10 : 9.2);
+      doc.setTextColor(27, 32, 29);
+      doc.text(label, margin + indent, y);
+      doc.text(val, pageW - margin, y, { align: 'right' });
+      y += 16;
+    };
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(18);
+    doc.setTextColor(21, 128, 61);
+    doc.text('DEWASI MART - FINANCIAL REPORT (P&L & BALANCE SHEET)', margin, y);
+    y += 15;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(90, 101, 95);
+    doc.text(
+      `${STORE_CONTACT_PLACEHOLDERS.address} | Generated: ${new Date().toLocaleDateString('en-IN')}`,
+      margin,
+      y
+    );
+    y += 12;
+    doc.setDrawColor(21, 128, 61);
+    doc.line(margin, y, pageW - margin, y);
+    y += 20;
+
+    // 1. P&L
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(21, 128, 61);
+    doc.text('1. TRADING & PROFIT & LOSS ACCOUNT (P&L)', margin, y);
+    y += 18;
+
+    lineRow('Gross Sales (Non-Cancelled)', formatPdfRs(financials.grossSales));
+    lineRow('Less: Sales Returns', `- ${formatPdfRs(financials.totalSalesReturns)}`, false, 12);
+    lineRow('Net Sales', formatPdfRs(financials.netSales), true);
+    lineRow('Less: Cost of Goods Sold (COGS)', `- ${formatPdfRs(financials.netCogs)}`, false, 12);
+    lineRow(
+      `Gross Profit (${financials.grossMarginPct.toFixed(1)}% Margin)`,
+      formatPdfRs(financials.grossProfit),
+      true
+    );
+    y += 6;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.text('Operating Expenses Breakdown:', margin, y);
+    y += 15;
+    const expEntries = Object.entries(financials.expenseByCategory);
+    if (expEntries.length === 0) {
+      lineRow('No Operating Expenses Recorded', 'Rs. 0', false, 12);
+    } else {
+      expEntries.forEach(([cat, amt]) => lineRow(cat, `- ${formatPdfRs(amt)}`, false, 12));
+    }
+    lineRow('Total Operating Expenses', `- ${formatPdfRs(financials.shopExpenses)}`, true);
+    lineRow(
+      `NET PROFIT / (LOSS) (${financials.netMarginPct.toFixed(1)}%)`,
+      formatPdfRs(financials.netProfit),
+      true
+    );
+
+    y += 16;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(21, 128, 61);
+    doc.text('2. BALANCE SHEET', margin, y);
+    y += 18;
+
+    doc.setFontSize(10);
+    doc.setTextColor(27, 32, 29);
+    doc.text('ASSETS', margin, y);
+    y += 15;
+    lineRow('Shop Furniture & Racks', formatPdfRs(financials.furnitureAssets), false, 12);
+    lineRow('Computer, Printer & Equipment', formatPdfRs(financials.equipmentAssets), false, 12);
+    lineRow('Other Fixed Assets / Deposits', formatPdfRs(financials.otherAssets), false, 12);
+    lineRow('Cash In Hand (Drawer)', formatPdfRs(financials.cashInHand), false, 12);
+    lineRow('UPI / Bank Balance', formatPdfRs(financials.bankBalance), false, 12);
+    lineRow('Closing Inventory Stock (at Cost)', formatPdfRs(financials.stockAtCost), false, 12);
+    lineRow('Sundry Debtors (Market Udhaar Due)', formatPdfRs(financials.receivablesUdhaar), false, 12);
+    lineRow('TOTAL ASSETS', formatPdfRs(financials.totalAssets), true);
+
+    y += 10;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.text('LIABILITIES & OWNER EQUITY', margin, y);
+    y += 15;
+    lineRow('Bank / Business Loans', formatPdfRs(financials.bankLoans), false, 12);
+    lineRow('Other Liabilities / Bills Payable', formatPdfRs(financials.otherLiabilities), false, 12);
+    lineRow('Sundry Creditors (Supplier Due)', formatPdfRs(financials.payablesSuppliers), false, 12);
+    lineRow('Opening Capital + Cash Added', formatPdfRs(financials.openingCapital + financials.capitalIn), false, 12);
+    lineRow('Net Profit Retained', formatPdfRs(financials.netProfit), false, 12);
+    lineRow('Less: Owner Withdrawals', `- ${formatPdfRs(financials.ownerDrawings)}`, false, 12);
+    if (Math.abs(financials.openingStockAndAdjustment) >= 1) {
+      lineRow('Existing Inventory / Opening Equity', formatPdfRs(financials.openingStockAndAdjustment), false, 12);
+    }
+    lineRow('TOTAL LIABILITIES & CAPITAL', formatPdfRs(financials.totalAssets), true);
+
+    y += 14;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(21, 128, 61);
+    doc.text('3. KEY ACCOUNTING RATIOS', margin, y);
+    y += 18;
+    lineRow('Gross Margin %', `${financials.grossMarginPct.toFixed(1)}%`);
+    lineRow('Net Profit Margin %', `${financials.netMarginPct.toFixed(1)}%`);
+    lineRow('Operating Expense Ratio', `${financials.expenseRatioPct.toFixed(1)}%`);
+    lineRow('Net Working Capital', formatPdfRs(financials.workingCapital));
+    lineRow('Current Ratio', financials.currentRatio ? `${financials.currentRatio.toFixed(2)}x` : 'N/A (No Supplier Debt)');
+    lineRow('Break-Even Sales Needed', financials.breakEvenSales ? formatPdfRs(financials.breakEvenSales) : 'Set Purchase Costs');
+
+    doc.save('Dewasi-Mart-Financial-Report.pdf');
+    showToast('Downloaded CA Financial Report PDF!');
+  };
 
   const maxChartVal = Math.max(1, ...monthlyChartData.map((m) => m.sales));
 
   return (
     <div>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '18px' }}>
-        {[
-          { id: 'overview', label: 'Profit & Monthly Chart' },
-          { id: 'billwise', label: 'Bill-Wise Profit' },
-          { id: 'itemwise', label: 'Item-Wise Profit' },
-          { id: 'partywise', label: 'Party-Wise Profit' },
-          { id: 'cashflow', label: 'Cash Flow & Stock Value' },
-          { id: 'balancesheet', label: 'Balance Sheet' },
-        ].map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            className={`btn btn-sm ${subReport === tab.id ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => setSubReport(tab.id)}
-          >
-            {tab.label}
-          </button>
-        ))}
+      {/* Sub-navigation + Financial PDF Export */}
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '10px',
+          marginBottom: '18px',
+        }}
+      >
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+          {[
+            { id: 'overview', label: 'P&L & Monthly Chart' },
+            { id: 'balancesheet', label: 'Balance Sheet' },
+            { id: 'ratios', label: 'Accounting Ratios & Insights' },
+            { id: 'billwise', label: 'Bill-Wise Profit' },
+            { id: 'itemwise', label: 'Item-Wise Profit' },
+            { id: 'partywise', label: 'Party-Wise Profit' },
+            { id: 'cashflow', label: 'Cash Flow & Stock Value' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              className={`btn btn-sm ${subReport === tab.id ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setSubReport(tab.id)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          onClick={handleDownloadFinancialPdf}
+        >
+          Download P&amp;L &amp; Balance Sheet PDF
+        </button>
       </div>
 
+      {/* 1. P&L + MONTHLY CHART */}
       {subReport === 'overview' && (
         <>
           <div className="admin-stats" style={{ marginTop: 0 }}>
@@ -382,84 +719,572 @@ export default function ReportsTab({
               <strong>{formatINR(financials.netSales)}</strong>
             </div>
             <div className="stat-card">
-              <span>Cost of Goods Sold (COGS)</span>
-              <strong>{formatINR(financials.netCogs)}</strong>
+              <span>Gross Profit ({financials.grossMarginPct.toFixed(1)}%)</span>
+              <strong style={{ color: 'var(--green-dark)' }}>{formatINR(financials.grossProfit)}</strong>
             </div>
             <div className="stat-card">
-              <span>Gross Profit − Expenses ({formatINR(financials.shopExpenses)})</span>
+              <span>Total Shop Expenses</span>
+              <strong style={{ color: 'var(--danger)' }}>{formatINR(financials.shopExpenses)}</strong>
+            </div>
+            <div className="stat-card">
+              <span>Net Profit ({financials.netMarginPct.toFixed(1)}%)</span>
               <strong style={{ color: financials.netProfit >= 0 ? 'var(--green-dark)' : 'var(--danger)' }}>
                 {formatINR(financials.netProfit)}
               </strong>
             </div>
-            <div className="stat-card">
-              <span>Stock Value (Purchase Cost)</span>
-              <strong style={{ color: 'var(--green-dark)' }}>{formatINR(financials.stockAtCost)}</strong>
-            </div>
           </div>
 
-          <div className="card-box">
-            <h3 style={{ fontSize: '1.1rem', marginBottom: '4px' }}>
-              Monthly Sales vs Profit Chart
-            </h3>
-            <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '18px' }}>
-              Note: Set Purchase Price (Cost) on your products to calculate exact profit margins.
-            </p>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))',
+              gap: '16px',
+              marginBottom: '16px',
+            }}
+          >
+            {/* Full Trading & P&L Table */}
+            <div className="card-box">
+              <h3 style={{ fontSize: '1.1rem', marginBottom: '10px' }}>
+                Trading &amp; Profit &amp; Loss Account (P&amp;L)
+              </h3>
+              <table className="specs-table" style={{ marginTop: 0 }}>
+                <tbody>
+                  <tr>
+                    <td>Gross Sales</td>
+                    <td><strong>{formatINR(financials.grossSales)}</strong></td>
+                  </tr>
+                  <tr>
+                    <td>Less: Sales Returns</td>
+                    <td style={{ color: 'var(--danger)' }}>- {formatINR(financials.totalSalesReturns)}</td>
+                  </tr>
+                  <tr style={{ background: 'var(--surface)' }}>
+                    <td><strong>Net Sales</strong></td>
+                    <td><strong>{formatINR(financials.netSales)}</strong></td>
+                  </tr>
+                  <tr>
+                    <td>Less: Cost of Goods Sold (COGS)</td>
+                    <td style={{ color: 'var(--danger)' }}>- {formatINR(financials.netCogs)}</td>
+                  </tr>
+                  <tr style={{ background: 'var(--green-soft)' }}>
+                    <td><strong>Gross Profit</strong></td>
+                    <td><strong style={{ color: 'var(--green-dark)' }}>{formatINR(financials.grossProfit)}</strong></td>
+                  </tr>
+                  <tr>
+                    <td colSpan={2} style={{ background: 'var(--surface)', fontWeight: 700, fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                      INDIRECT / OPERATING EXPENSES (FROM CASH BOOK)
+                    </td>
+                  </tr>
+                  {Object.keys(financials.expenseByCategory).length === 0 ? (
+                    <tr>
+                      <td style={{ color: 'var(--text-muted)' }}>No expenses added yet</td>
+                      <td>₹0</td>
+                    </tr>
+                  ) : (
+                    Object.entries(financials.expenseByCategory).map(([cat, amt]) => (
+                      <tr key={cat}>
+                        <td>{cat}</td>
+                        <td style={{ color: 'var(--danger)' }}>- {formatINR(amt)}</td>
+                      </tr>
+                    ))
+                  )}
+                  <tr>
+                    <td><strong>Total Shop Expenses</strong></td>
+                    <td style={{ color: 'var(--danger)' }}><strong>- {formatINR(financials.shopExpenses)}</strong></td>
+                  </tr>
+                  <tr style={{ background: financials.netProfit >= 0 ? 'var(--green-soft)' : 'var(--danger-soft)' }}>
+                    <td><strong>NET SHOP PROFIT / (LOSS)</strong></td>
+                    <td>
+                      <strong style={{ fontSize: '1.1rem', color: financials.netProfit >= 0 ? 'var(--green-dark)' : 'var(--danger)' }}>
+                        {formatINR(financials.netProfit)}
+                      </strong>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
 
-            {monthlyChartData.length === 0 ? (
-              <p style={{ color: 'var(--text-muted)' }}>No sales data yet.</p>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                {monthlyChartData.map((m) => {
-                  const salesPct = Math.max(4, Math.round((m.sales / maxChartVal) * 100));
-                  const profitPct = Math.max(2, Math.round((Math.max(0, m.profit) / maxChartVal) * 100));
-                  return (
-                    <div key={m.key}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', marginBottom: '4px' }}>
-                        <strong>{m.label}</strong>
-                        <span>
-                          Sales: <strong>{formatINR(m.sales)}</strong> &bull; Gross Profit:{' '}
-                          <strong style={{ color: m.profit >= 0 ? 'var(--green-dark)' : 'var(--danger)' }}>
-                            {formatINR(m.profit)}
-                          </strong>
-                        </span>
+            {/* Monthly Chart */}
+            <div className="card-box">
+              <h3 style={{ fontSize: '1.1rem', marginBottom: '4px' }}>
+                Monthly Sales vs Gross Profit Chart
+              </h3>
+              <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '16px' }}>
+                Set Purchase Price (Cost) on every product for exact profit tracking.
+              </p>
+
+              {monthlyChartData.length === 0 ? (
+                <p style={{ color: 'var(--text-muted)' }}>No sales data yet.</p>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  {monthlyChartData.map((m) => {
+                    const salesPct = Math.max(4, Math.round((m.sales / maxChartVal) * 100));
+                    const profitPct = Math.max(2, Math.round((Math.max(0, m.profit) / maxChartVal) * 100));
+                    return (
+                      <div key={m.key}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', marginBottom: '4px' }}>
+                          <strong>{m.label}</strong>
+                          <span>
+                            Sales: <strong>{formatINR(m.sales)}</strong> &bull; Profit:{' '}
+                            <strong style={{ color: m.profit >= 0 ? 'var(--green-dark)' : 'var(--danger)' }}>
+                              {formatINR(m.profit)}
+                            </strong>
+                          </span>
+                        </div>
+                        <div style={{ background: 'var(--surface-alt)', borderRadius: '6px', padding: '4px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                          <div style={{ width: `${salesPct}%`, height: '12px', background: '#166534', borderRadius: '4px' }} />
+                          <div style={{ width: `${profitPct}%`, height: '10px', background: '#f59e0b', borderRadius: '4px' }} />
+                        </div>
                       </div>
-                      <div style={{ background: 'var(--surface-alt)', borderRadius: '6px', padding: '4px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                        <div
-                          style={{
-                            width: `${salesPct}%`,
-                            height: '12px',
-                            background: '#166534',
-                            borderRadius: '4px',
-                          }}
-                        />
-                        <div
-                          style={{
-                            width: `${profitPct}%`,
-                            height: '10px',
-                            background: '#f59e0b',
-                            borderRadius: '4px',
-                          }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-                <div style={{ display: 'flex', gap: '16px', fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '4px' }}>
-                  <span>
-                    <span style={{ display: 'inline-block', width: '10px', height: '10px', background: '#166534', borderRadius: '2px', marginRight: '5px' }} />
-                    Sales
-                  </span>
-                  <span>
-                    <span style={{ display: 'inline-block', width: '10px', height: '10px', background: '#f59e0b', borderRadius: '2px', marginRight: '5px' }} />
-                    Gross Profit
-                  </span>
+                    );
+                  })}
+                  <div style={{ display: 'flex', gap: '16px', fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                    <span>
+                      <span style={{ display: 'inline-block', width: '10px', height: '10px', background: '#166534', borderRadius: '2px', marginRight: '5px' }} />
+                      Sales
+                    </span>
+                    <span>
+                      <span style={{ display: 'inline-block', width: '10px', height: '10px', background: '#f59e0b', borderRadius: '2px', marginRight: '5px' }} />
+                      Gross Profit
+                    </span>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </>
       )}
 
+      {/* 2. COMPLETE SELF-BALANCING BALANCE SHEET + EDITABLE ASSETS/LOANS/CAPITAL */}
+      {subReport === 'balancesheet' && (
+        <div className="card-box">
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: '14px' }}>
+            <div>
+              <h3 style={{ fontSize: '1.2rem' }}>DEWASI MART &mdash; Balance Sheet</h3>
+              <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                Collects Fixed Assets, Opening Cash/Bank, Live Stock at Cost, Debtors, Supplier Payables, Loans &amp; Capital.
+              </p>
+            </div>
+            <button
+              type="button"
+              className={`btn btn-sm ${editingAcct ? 'btn-secondary' : 'btn-primary'}`}
+              onClick={() => setEditingAcct(!editingAcct)}
+            >
+              {editingAcct ? 'Close Editor' : 'Edit Assets, Loans & Capital'}
+            </button>
+          </div>
+
+          {editingAcct && (
+            <form
+              onSubmit={handleSaveAcct}
+              style={{
+                background: 'var(--surface)',
+                border: '1px solid var(--green)',
+                borderRadius: 'var(--radius-sm)',
+                padding: '16px',
+                marginBottom: '20px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
+                <strong style={{ fontSize: '0.96rem' }}>
+                  Enter Your Shop&apos;s Fixed Assets, Opening Balances &amp; Loans
+                </strong>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={handleAutoBalanceCapital}
+                >
+                  Auto-Calculate Opening Capital
+                </button>
+              </div>
+
+              <div className="form-grid">
+                <div className="form-field">
+                  <label>Opening Cash in Drawer (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="input-control"
+                    value={acctForm.openingCash}
+                    onChange={(e) => setAcctForm({ ...acctForm, openingCash: e.target.value })}
+                  />
+                </div>
+                <div className="form-field">
+                  <label>Opening Bank / UPI Balance (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="input-control"
+                    value={acctForm.openingBank}
+                    onChange={(e) => setAcctForm({ ...acctForm, openingBank: e.target.value })}
+                  />
+                </div>
+                <div className="form-field">
+                  <label>Shop Racks, Counters &amp; Furniture (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="input-control"
+                    value={acctForm.furnitureAssets}
+                    onChange={(e) => setAcctForm({ ...acctForm, furnitureAssets: e.target.value })}
+                  />
+                </div>
+                <div className="form-field">
+                  <label>Computer, Printer &amp; Tools (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="input-control"
+                    value={acctForm.equipmentAssets}
+                    onChange={(e) => setAcctForm({ ...acctForm, equipmentAssets: e.target.value })}
+                  />
+                </div>
+                <div className="form-field">
+                  <label>Vehicle / Security Deposit / Other Assets (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="input-control"
+                    value={acctForm.otherAssets}
+                    onChange={(e) => setAcctForm({ ...acctForm, otherAssets: e.target.value })}
+                  />
+                </div>
+                <div className="form-field">
+                  <label>Bank / Mudra / Business Loans (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="input-control"
+                    value={acctForm.bankLoans}
+                    onChange={(e) => setAcctForm({ ...acctForm, bankLoans: e.target.value })}
+                  />
+                </div>
+                <div className="form-field">
+                  <label>Other Liabilities / Unpaid Bills (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="input-control"
+                    value={acctForm.otherLiabilities}
+                    onChange={(e) => setAcctForm({ ...acctForm, otherLiabilities: e.target.value })}
+                  />
+                </div>
+                <div className="form-field">
+                  <label>Owner Opening Capital Invested (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="input-control"
+                    value={acctForm.openingCapital}
+                    onChange={(e) => setAcctForm({ ...acctForm, openingCapital: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: '8px', marginTop: '14px' }}>
+                <button type="submit" className="btn btn-primary btn-sm" disabled={savingAcct}>
+                  {savingAcct ? 'Saving...' : 'Save to Cloud Balance Sheet'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setEditingAcct(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '20px' }}>
+            {/* LEFT: ASSETS */}
+            <div>
+              <h4 style={{ fontSize: '0.96rem', marginBottom: '8px', color: 'var(--green-dark)' }}>
+                ASSETS (What Your Shop Owns)
+              </h4>
+              <table className="specs-table" style={{ marginTop: 0 }}>
+                <tbody>
+                  <tr>
+                    <td colSpan={2} style={{ background: 'var(--surface)', fontWeight: 700, fontSize: '0.78rem' }}>
+                      FIXED ASSETS
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Shop Furniture &amp; Racks</td>
+                    <td><strong>{formatINR(financials.furnitureAssets)}</strong></td>
+                  </tr>
+                  <tr>
+                    <td>Computer, Printer &amp; Equipment</td>
+                    <td><strong>{formatINR(financials.equipmentAssets)}</strong></td>
+                  </tr>
+                  <tr>
+                    <td>Vehicle / Deposits / Other Assets</td>
+                    <td><strong>{formatINR(financials.otherAssets)}</strong></td>
+                  </tr>
+                  <tr>
+                    <td colSpan={2} style={{ background: 'var(--surface)', fontWeight: 700, fontSize: '0.78rem' }}>
+                      CURRENT ASSETS (LIVE FROM SHOP)
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Cash In Hand (Drawer)</td>
+                    <td><strong>{formatINR(financials.cashInHand)}</strong></td>
+                  </tr>
+                  <tr>
+                    <td>UPI / Bank Balance</td>
+                    <td><strong>{formatINR(financials.bankBalance)}</strong></td>
+                  </tr>
+                  <tr>
+                    <td>Closing Stock (at Purchase Cost)</td>
+                    <td><strong>{formatINR(financials.stockAtCost)}</strong></td>
+                  </tr>
+                  <tr>
+                    <td>Sundry Debtors (Customer Udhaar Due)</td>
+                    <td><strong>{formatINR(financials.receivablesUdhaar)}</strong></td>
+                  </tr>
+                  <tr style={{ background: 'var(--green-soft)' }}>
+                    <td><strong>TOTAL ASSETS</strong></td>
+                    <td><strong style={{ color: 'var(--green-dark)', fontSize: '1.1rem' }}>{formatINR(financials.totalAssets)}</strong></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            {/* RIGHT: LIABILITIES & CAPITAL */}
+            <div>
+              <h4 style={{ fontSize: '0.96rem', marginBottom: '8px', color: 'var(--text)' }}>
+                LIABILITIES &amp; OWNER&apos;S CAPITAL
+              </h4>
+              <table className="specs-table" style={{ marginTop: 0 }}>
+                <tbody>
+                  <tr>
+                    <td colSpan={2} style={{ background: 'var(--surface)', fontWeight: 700, fontSize: '0.78rem' }}>
+                      LIABILITIES (WHAT SHOP OWES)
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Bank / Business Loans</td>
+                    <td><strong>{formatINR(financials.bankLoans)}</strong></td>
+                  </tr>
+                  <tr>
+                    <td>Other Liabilities / Bills Payable</td>
+                    <td><strong>{formatINR(financials.otherLiabilities)}</strong></td>
+                  </tr>
+                  <tr>
+                    <td>Sundry Creditors (Supplier Due)</td>
+                    <td><strong style={{ color: financials.payablesSuppliers > 0 ? 'var(--danger)' : 'var(--text)' }}>{formatINR(financials.payablesSuppliers)}</strong></td>
+                  </tr>
+                  <tr>
+                    <td colSpan={2} style={{ background: 'var(--surface)', fontWeight: 700, fontSize: '0.78rem' }}>
+                      OWNER&apos;S CAPITAL / EQUITY ACCOUNT
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Opening Capital Invested</td>
+                    <td><strong>{formatINR(financials.openingCapital)}</strong></td>
+                  </tr>
+                  <tr>
+                    <td>(+) Additional Cash Capital Added</td>
+                    <td style={{ color: 'var(--green-dark)' }}>+ {formatINR(financials.capitalIn)}</td>
+                  </tr>
+                  <tr>
+                    <td>(+) Net Profit (from P&amp;L)</td>
+                    <td style={{ color: financials.netProfit >= 0 ? 'var(--green-dark)' : 'var(--danger)' }}>
+                      {financials.netProfit >= 0 ? '+ ' : ''}{formatINR(financials.netProfit)}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>(−) Owner Withdrawals / Drawings</td>
+                    <td style={{ color: 'var(--danger)' }}>- {formatINR(financials.ownerDrawings)}</td>
+                  </tr>
+                  {Math.abs(financials.openingStockAndAdjustment) >= 1 && (
+                    <tr>
+                      <td>Existing Catalog Stock / Opening Bal.</td>
+                      <td>{formatINR(financials.openingStockAndAdjustment)}</td>
+                    </tr>
+                  )}
+                  <tr style={{ background: 'var(--green-soft)' }}>
+                    <td><strong>TOTAL LIABILITIES &amp; CAPITAL</strong></td>
+                    <td><strong style={{ color: 'var(--green-dark)', fontSize: '1.1rem' }}>{formatINR(financials.totalAssets)}</strong></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 3. DEEP ACCOUNTING RATIOS & BUSINESS INSIGHTS */}
+      {subReport === 'ratios' && (
+        <div>
+          <div className="admin-stats" style={{ marginTop: 0 }}>
+            <div className="stat-card">
+              <span>Gross Margin % (Target: 15-25%)</span>
+              <strong style={{ color: financials.grossMarginPct >= 15 ? 'var(--green-dark)' : 'var(--amber)' }}>
+                {financials.grossMarginPct.toFixed(1)}%
+              </strong>
+            </div>
+            <div className="stat-card">
+              <span>Net Profit Margin % (Target: 8%+)</span>
+              <strong style={{ color: financials.netMarginPct >= 8 ? 'var(--green-dark)' : 'var(--danger)' }}>
+                {financials.netMarginPct.toFixed(1)}%
+              </strong>
+            </div>
+            <div className="stat-card">
+              <span>Net Working Capital</span>
+              <strong style={{ color: financials.workingCapital >= 0 ? 'var(--green-dark)' : 'var(--danger)' }}>
+                {formatINR(financials.workingCapital)}
+              </strong>
+            </div>
+            <div className="stat-card">
+              <span>Break-Even Sales Needed</span>
+              <strong>
+                {financials.breakEvenSales !== null ? formatINR(financials.breakEvenSales) : 'Set Cost Price'}
+              </strong>
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))',
+              gap: '14px',
+              marginBottom: '16px',
+            }}
+          >
+            {[
+              {
+                title: '1. Current Ratio (Liquidity)',
+                value:
+                  financials.currentRatio !== null
+                    ? `${financials.currentRatio.toFixed(2)}x`
+                    : 'No Supplier Debt',
+                status:
+                  financials.currentRatio === null || financials.currentRatio >= 1.5
+                    ? 'Healthy'
+                    : financials.currentRatio >= 1
+                    ? 'Watch'
+                    : 'Risk',
+                meaning:
+                  'Current Assets divided by Supplier Payables. Above 1.5x means your shop can comfortably pay suppliers on time.',
+              },
+              {
+                title: '2. Quick / Acid-Test Ratio',
+                value:
+                  financials.quickRatio !== null
+                    ? `${financials.quickRatio.toFixed(2)}x`
+                    : 'No Supplier Debt',
+                status:
+                  financials.quickRatio === null || financials.quickRatio >= 1
+                    ? 'Healthy'
+                    : 'Watch',
+                meaning:
+                  '(Cash + Bank + Debtors) vs Supplier Payables. Above 1.0x means you can pay suppliers without waiting to sell stock.',
+              },
+              {
+                title: '3. Inventory Turnover & Stock Days',
+                value:
+                  financials.inventoryTurnover !== null
+                    ? `${financials.inventoryTurnover.toFixed(2)}x (${Math.round(financials.stockDays)} days)`
+                    : 'Add Cost & Stock',
+                status:
+                  financials.stockDays !== null && financials.stockDays <= 60 ? 'Healthy' : 'Watch',
+                meaning:
+                  `Estimates how fast stock converts to sales over ${financials.activeDays} days. Lower Stock Days means less cash trapped in shelves.`,
+              },
+              {
+                title: '4. Udhaar Collection Days (DSO)',
+                value:
+                  financials.debtorDays !== null
+                    ? `${Math.round(financials.debtorDays)} days (${financials.udhaarToSalesPct.toFixed(1)}% of sales)`
+                    : '0 days',
+                status:
+                  financials.udhaarToSalesPct <= 20
+                    ? 'Healthy'
+                    : financials.udhaarToSalesPct <= 35
+                    ? 'Watch'
+                    : 'Risk',
+                meaning:
+                  'Shows how many days of sales are stuck in customer Udhaar. Keep Udhaar under 20% of sales & collect within 30 days.',
+              },
+              {
+                title: '5. Operating Expense Ratio',
+                value: `${financials.expenseRatioPct.toFixed(1)}%`,
+                status:
+                  financials.expenseRatioPct <= 10
+                    ? 'Healthy'
+                    : financials.expenseRatioPct <= 16
+                    ? 'Watch'
+                    : 'Risk',
+                meaning:
+                  'Rent, electricity, salary & tempo freight as % of Net Sales. Keep under 10% for strong hardware retail profitability.',
+              },
+              {
+                title: '6. Return on Capital Employed (ROCE)',
+                value: `${financials.rocePct.toFixed(1)}%`,
+                status:
+                  financials.rocePct >= 15 ? 'Healthy' : financials.rocePct >= 7 ? 'Watch' : 'Risk',
+                meaning:
+                  'Net Profit earned on total money invested in your shop. Should comfortably beat a 7% bank Fixed Deposit.',
+              },
+            ].map((r) => (
+              <div key={r.title} className="card-box" style={{ padding: '16px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                  <strong style={{ fontSize: '0.94rem' }}>{r.title}</strong>
+                  <span
+                    className={`status-pill ${
+                      r.status === 'Healthy'
+                        ? 'status-ok'
+                        : r.status === 'Watch'
+                        ? 'status-low'
+                        : 'status-out'
+                    }`}
+                  >
+                    {r.status}
+                  </span>
+                </div>
+                <div style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--green-dark)', marginBottom: '6px' }}>
+                  {r.value}
+                </div>
+                <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                  {r.meaning}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          {topStockLockedItems.length > 0 && (
+            <div className="card-box">
+              <h3 style={{ fontSize: '1.05rem', marginBottom: '10px' }}>
+                Top 5 Items Holding Your Cash (Highest Stock Value at Cost)
+              </h3>
+              <div className="table-wrap">
+                <table className="data-table" style={{ minWidth: '480px' }}>
+                  <thead>
+                    <tr>
+                      <th>Item</th>
+                      <th>Qty in Stock</th>
+                      <th>Purchase Rate</th>
+                      <th>Cash Locked in Stock</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {topStockLockedItems.map((item) => (
+                      <tr key={item.id}>
+                        <td><strong>{item.name}</strong></td>
+                        <td>{item.stock}</td>
+                        <td>{formatINR(item.purchasePrice)}</td>
+                        <td><strong style={{ color: 'var(--green-dark)' }}>{formatINR(item.value)}</strong></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 4. BILL-WISE PROFIT */}
       {subReport === 'billwise' && (
         <div className="card-box">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
@@ -522,6 +1347,7 @@ export default function ReportsTab({
         </div>
       )}
 
+      {/* 5. ITEM-WISE PROFIT */}
       {subReport === 'itemwise' && (
         <div className="card-box">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
@@ -585,6 +1411,7 @@ export default function ReportsTab({
         </div>
       )}
 
+      {/* 6. PARTY-WISE PROFIT */}
       {subReport === 'partywise' && (
         <div className="card-box">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
@@ -644,6 +1471,7 @@ export default function ReportsTab({
         </div>
       )}
 
+      {/* 7. CASH FLOW & 1-CLICK STOCK VALUATION */}
       {subReport === 'cashflow' && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '16px' }}>
           <div className="card-box">
@@ -651,11 +1479,15 @@ export default function ReportsTab({
             <table className="specs-table" style={{ marginTop: 0 }}>
               <tbody>
                 <tr>
+                  <td>Opening Cash + Bank</td>
+                  <td><strong>{formatINR(financials.openingCash + financials.openingBank)}</strong></td>
+                </tr>
+                <tr>
                   <td>Sales &amp; Udhaar Cash/UPI Collected (+)</td>
                   <td style={{ color: 'var(--green-dark)' }}><strong>+ {formatINR(financials.salesCashInflow)}</strong></td>
                 </tr>
                 <tr>
-                  <td>Owner Cash Added / Opening (+)</td>
+                  <td>Owner Cash Added (+)</td>
                   <td style={{ color: 'var(--green-dark)' }}><strong>+ {formatINR(financials.capitalIn)}</strong></td>
                 </tr>
                 <tr>
@@ -712,75 +1544,6 @@ export default function ReportsTab({
                 </tr>
               </tbody>
             </table>
-          </div>
-        </div>
-      )}
-
-      {subReport === 'balancesheet' && (
-        <div className="card-box">
-          <h3 style={{ fontSize: '1.15rem', marginBottom: '4px' }}>
-            DEWASI MART &mdash; Balance Sheet Snapshot
-          </h3>
-          <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '16px' }}>
-            Live summary of Shop Assets, Receivables, Liabilities, and Net Profit as of {new Date().toLocaleDateString('en-IN')}.
-          </p>
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '20px' }}>
-            <div>
-              <h4 style={{ fontSize: '0.96rem', marginBottom: '8px', color: 'var(--green-dark)' }}>
-                ASSETS (What Your Shop Owns)
-              </h4>
-              <table className="specs-table" style={{ marginTop: 0 }}>
-                <tbody>
-                  <tr>
-                    <td>Cash In Hand (Drawer)</td>
-                    <td><strong>{formatINR(financials.cashInHand)}</strong></td>
-                  </tr>
-                  <tr>
-                    <td>UPI / Bank Account</td>
-                    <td><strong>{formatINR(financials.bankBalance)}</strong></td>
-                  </tr>
-                  <tr>
-                    <td>Closing Stock (at Purchase Cost)</td>
-                    <td><strong>{formatINR(financials.stockAtCost)}</strong></td>
-                  </tr>
-                  <tr>
-                    <td>Sundry Debtors (Market Udhaar Due)</td>
-                    <td><strong>{formatINR(financials.receivablesUdhaar)}</strong></td>
-                  </tr>
-                  <tr style={{ background: 'var(--green-soft)' }}>
-                    <td><strong>TOTAL ASSETS</strong></td>
-                    <td><strong style={{ color: 'var(--green-dark)', fontSize: '1.08rem' }}>{formatINR(financials.totalAssets)}</strong></td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <div>
-              <h4 style={{ fontSize: '0.96rem', marginBottom: '8px', color: 'var(--text)' }}>
-                LIABILITIES &amp; OWNER EQUITY
-              </h4>
-              <table className="specs-table" style={{ marginTop: 0 }}>
-                <tbody>
-                  <tr>
-                    <td>Sundry Creditors (Supplier Payable)</td>
-                    <td><strong style={{ color: financials.payablesSuppliers > 0 ? 'var(--danger)' : 'var(--text)' }}>{formatINR(financials.payablesSuppliers)}</strong></td>
-                  </tr>
-                  <tr>
-                    <td>Net Profit (Sales − Cost − Expenses)</td>
-                    <td><strong>{formatINR(financials.netProfit)}</strong></td>
-                  </tr>
-                  <tr>
-                    <td>Owner Capital &amp; Opening Stock Balance</td>
-                    <td><strong>{formatINR(financials.netEquity - financials.netProfit)}</strong></td>
-                  </tr>
-                  <tr style={{ background: 'var(--surface)' }}>
-                    <td><strong>NET SHOP EQUITY + LIABILITIES</strong></td>
-                    <td><strong style={{ fontSize: '1.08rem' }}>{formatINR(financials.totalAssets)}</strong></td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
           </div>
         </div>
       )}
