@@ -92,6 +92,7 @@ export default function AdminDashboard() {
     adminPurchases,
     adminReturns,
     adminExpenses,
+    accountingSettings,
     adminUser,
     authLoading,
     ownerPasswordSet,
@@ -99,6 +100,7 @@ export default function AdminDashboard() {
     loadAdminOrders,
     setupOrVerifyOwnerPassword,
     lockOwnerAccess,
+    saveAccountingSettingsAdmin,
     saveProductAdmin,
     deleteProductAdmin,
     updateOrderStatusAdmin,
@@ -590,7 +592,7 @@ export default function AdminDashboard() {
     products: { title: 'Product Catalog', sub: 'Manage items, purchase costs, selling prices & photos' },
     inventory: { title: 'Inventory & Stock Value', sub: 'Track stock levels, alerts & 1-click stock valuation' },
     cashbook: { title: 'Cash Book, Purchases & Returns', sub: 'Track Cash Drawer, UPI Bank, supplier purchases & returns' },
-    reports: { title: 'Reports & Balance Sheet', sub: 'Monthly sales chart, profit reports, cash flow & assets' },
+    reports: { title: 'Reports & Balance Sheet', sub: 'Trading P&L, Balance Sheet, Accounting Ratios & CA PDF Export' },
   };
 
   const currentMeta = TAB_TITLES[activeTab] || TAB_TITLES.orders;
@@ -857,7 +859,6 @@ export default function AdminDashboard() {
 
       {/* MAIN WORKSPACE */}
       <main className="suite-main">
-        {/* Top 4 KPI Summary Cards */}
         <div className="admin-stats" style={{ marginTop: 0, marginBottom: '20px' }}>
           <div className="stat-card">
             <span>Today&apos;s Sales ({metrics.todayCount} bills)</span>
@@ -901,7 +902,6 @@ export default function AdminDashboard() {
           </div>
         </div>
 
-        {/* Clean Single-Row Section Title + Contextual Buttons */}
         <div className="suite-section-head">
           <div>
             <h1 style={{ fontSize: '1.4rem' }}>{currentMeta.title}</h1>
@@ -934,7 +934,6 @@ export default function AdminDashboard() {
           )}
         </div>
 
-        {/* Add / Edit Product Form */}
         {editingForm && activeTab === 'products' && (
           <div className="card-box" style={{ marginBottom: '22px', borderColor: 'var(--green)' }}>
             <h2 style={{ fontSize: '1.1rem', marginBottom: '14px' }}>
@@ -1191,7 +1190,6 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* Search & Category Toolbar */}
         {(activeTab === 'products' || activeTab === 'inventory') && (
           <div className="card-box" style={{ padding: '14px 16px', marginBottom: '16px' }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
@@ -1267,7 +1265,6 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* TAB: PRODUCTS */}
         {activeTab === 'products' && (
           <div className="table-wrap">
             {filteredProducts.length === 0 ? (
@@ -1359,7 +1356,6 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* TAB: INVENTORY */}
         {activeTab === 'inventory' && (
           <div className="table-wrap">
             {filteredProducts.length === 0 ? (
@@ -1452,7 +1448,6 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* TAB: ORDERS & BILLING */}
         {activeTab === 'orders' && (
           <>
             <div className="card-box" style={{ padding: '14px 16px', marginBottom: '16px' }}>
@@ -1631,7 +1626,6 @@ export default function AdminDashboard() {
           </>
         )}
 
-        {/* TAB: KHATA / DEBTOR LEDGER */}
         {activeTab === 'khata' && (
           <KhataTab
             orders={adminOrders}
@@ -1643,7 +1637,6 @@ export default function AdminDashboard() {
           />
         )}
 
-        {/* TAB: CASH BOOK & PURCHASES */}
         {activeTab === 'cashbook' && (
           <CashBookTab
             products={products}
@@ -1663,7 +1656,6 @@ export default function AdminDashboard() {
           />
         )}
 
-        {/* TAB: REPORTS & BALANCE SHEET */}
         {activeTab === 'reports' && (
           <ReportsTab
             products={products}
@@ -1671,6 +1663,8 @@ export default function AdminDashboard() {
             purchases={adminPurchases}
             returns={adminReturns}
             expenses={adminExpenses}
+            accountingSettings={accountingSettings}
+            onSaveAccountingSettings={saveAccountingSettingsAdmin}
             showToast={showToast}
           />
         )}
