@@ -1,5 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { formatINR } from '../context/StoreContext';
+import {
+  buildUpiLink,
+  generateQrDataUrl,
+  STORE_UPI_ID,
+  STORE_UPI_NAME,
+} from '../services/upiQr';
 import { CloseIcon } from './Icons';
 
 export default function CounterBillModal({
@@ -28,14 +34,21 @@ export default function CounterBillModal({
 
   const [billDiscount, setBillDiscount] = useState('0');
   const [deliveryFee, setDeliveryFee] = useState('0');
-  const [paymentMethod, setPaymentMethod] = useState('Cash');
-  const [receivedInput, setReceivedInput] = useState('');
-  const [receivedTouched, setReceivedTouched] = useState(false);
+
+  // Split Payment State: 'cash' | 'upi' | 'split' | 'udhaar' | 'pending'
+  const [payPreset, setPayPreset] = useState('cash');
+  const [cashInput, setCashInput] = useState('');
+  const [upiInput, setUpiInput] = useState('');
+
   const [status, setStatus] = useState('Delivered');
   const [deductStock, setDeductStock] = useState(true);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+
+  // Customer Preview Modal (Show Total & QR Before Saving!)
+  const [showCustomerPreview, setShowCustomerPreview] = useState(false);
+  const [previewQrUrl, setPreviewQrUrl] = useState('');
 
   const searchInputRef = useRef(null);
   const custInputRef = useRef(null);
@@ -215,18 +228,44 @@ export default function CounterBillModal({
   const deliveryNum = Math.max(0, Number(deliveryFee) || 0);
   const total = Math.max(0, subtotalAfterItemDisc - billDiscountNum + deliveryNum);
 
-  const receivedNum =
-    paymentMethod === 'Udhaar / Credit'
-      ? receivedTouched
-        ? Math.max(0, Number(receivedInput) || 0)
-        : 0
-      : receivedTouched
-      ? Math.max(0, Number(receivedInput) || 0)
-      : total;
+  // Split Cash + UPI calculations
+  let cashTendered = 0;
+  let upiTendered = 0;
+  if (payPreset === 'cash') {
+    cashTendered = total;
+  } else if (payPreset === 'upi') {
+    upiTendered = total;
+  } else if (payPreset === 'split') {
+    cashTendered = Math.max(0, Number(cashInput) || 0);
+    upiTendered = Math.max(0, Number(upiInput) || 0);
+  }
 
-  const changeToReturn = Math.max(0, receivedNum - total);
-  const balanceDue = Math.max(0, total - receivedNum);
-  const paidAppliedToBill = Math.min(total, receivedNum);
+  const totalTendered = cashTendered + upiTendered;
+  const changeToReturn = payPreset === 'pending' ? 0 : Math.max(0, totalTendered - total);
+  const balanceDue = payPreset === 'pending' ? total : Math.max(0, total - totalTendered);
+
+  // Actual money applied into cash drawer vs UPI bank (subtract change returned from cash)
+  const netCashApplied = Math.max(0, Math.min(total, cashTendered - changeToReturn));
+  const netUpiApplied = Math.max(0, Math.min(total - netCashApplied, upiTendered));
+  const totalPaidApplied = netCashApplied + netUpiApplied;
+
+  // Generate QR for Show Total & QR Preview Modal
+  useEffect(() => {
+    if (!showCustomerPreview || total <= 0) return;
+    let active = true;
+    const url = buildUpiLink({
+      upiId: STORE_UPI_ID,
+      name: STORE_UPI_NAME,
+      amount: total,
+      note: 'DEWASI MART Bill',
+    });
+    generateQrDataUrl(url, 260).then((img) => {
+      if (active) setPreviewQrUrl(img);
+    });
+    return () => {
+      active = false;
+    };
+  }, [showCustomerPreview, total]);
 
   const focusRowInput = (mapRef) => {
     if (billItems.length === 0) {
@@ -245,7 +284,7 @@ export default function CounterBillModal({
     }
   };
 
-  const submitBill = async (openPdfAfter = true) => {
+  const submitBill = async (openPdfAfter = true, forcePending = false) => {
     setError('');
     if (billItems.length === 0) {
       setError('Add at least one item to create a bill.');
@@ -254,6 +293,19 @@ export default function CounterBillModal({
     if (total <= 0) {
       setError('Bill total must be greater than ₹0.');
       return;
+    }
+
+    const isPending = forcePending || payPreset === 'pending';
+
+    let finalMethod = 'Cash';
+    if (isPending) {
+      finalMethod = 'Payment Pending';
+    } else if (netCashApplied > 0 && netUpiApplied > 0) {
+      finalMethod = 'Cash + UPI';
+    } else if (netUpiApplied > 0) {
+      finalMethod = 'UPI / PhonePe / GPay';
+    } else if (netCashApplied === 0) {
+      finalMethod = 'Udhaar / Credit';
     }
 
     setSaving(true);
@@ -290,15 +342,17 @@ export default function CounterBillModal({
           itemDiscountTotal: totalItemDiscount,
           deliveryFee: deliveryNum,
           total,
-          paidAmount: paidAppliedToBill,
-          paymentMethod:
-            balanceDue > 0 && paidAppliedToBill === 0 ? 'Udhaar / Credit' : paymentMethod,
-          status,
+          cashPaid: isPending ? 0 : netCashApplied,
+          upiPaid: isPending ? 0 : netUpiApplied,
+          paidAmount: isPending ? null : totalPaidApplied,
+          paymentMethod: finalMethod,
+          status: isPending ? 'Pending Confirmation' : status,
           notes: notes.trim(),
         },
         deductStock,
         openPdfAfter
       );
+      setShowCustomerPreview(false);
     } catch (err) {
       setError(err.message || 'Could not create counter bill.');
     } finally {
@@ -336,6 +390,10 @@ export default function CounterBillModal({
         e.preventDefault();
         billDiscInputRef.current?.focus();
         billDiscInputRef.current?.select();
+      } else if (e.key === 'F10') {
+        e.preventDefault();
+        if (total > 0) setShowCustomerPreview((v) => !v);
+        else showToast('Add items first to show total & QR.');
       } else if (e.altKey && e.key.toLowerCase() === 'c') {
         e.preventDefault();
         custInputRef.current?.focus();
@@ -344,7 +402,7 @@ export default function CounterBillModal({
         notesInputRef.current?.focus();
       } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
-        submitRef.current?.(true);
+        submitRef.current?.(true, false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -388,7 +446,7 @@ export default function CounterBillModal({
           flex: 1;
           min-height: 0;
           display: grid;
-          grid-template-columns: 1fr 350px;
+          grid-template-columns: 1fr 370px;
           gap: 12px;
           padding: 12px;
         }
@@ -438,7 +496,17 @@ export default function CounterBillModal({
           </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => {
+              if (total > 0) setShowCustomerPreview(true);
+              else showToast('Add items first to show total & QR.');
+            }}
+          >
+            Show Total &amp; QR to Customer [F10]
+          </button>
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -446,11 +514,7 @@ export default function CounterBillModal({
           >
             Focus Search
           </button>
-          <button
-            type="button"
-            className="btn btn-danger btn-sm"
-            onClick={onClose}
-          >
+          <button type="button" className="btn btn-danger btn-sm" onClick={onClose}>
             <CloseIcon size={15} /> Exit POS
           </button>
         </div>
@@ -462,11 +526,9 @@ export default function CounterBillModal({
         </div>
       )}
 
-      {/* Main 2-Column POS Body */}
       <div className="pos-main-grid">
-        {/* LEFT COLUMN: Search + Items Table + Custom Item + Shortcuts */}
+        {/* LEFT COLUMN */}
         <div className="pos-left-col">
-          {/* Search Bar */}
           <div className="card-box" style={{ padding: '12px' }}>
             <input
               ref={searchInputRef}
@@ -498,12 +560,11 @@ export default function CounterBillModal({
               </div>
             ) : (
               <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '6px' }}>
-                No catalog match for &ldquo;{itemSearch}&rdquo;. Use Custom Item below.
+                No catalog match for &ldquo;{itemSearch}&rdquo;. Use Loose Item below.
               </div>
             )}
           </div>
 
-          {/* Scrollable Item Table */}
           <div
             className="table-wrap"
             style={{ flex: 1, minHeight: '220px', overflowY: 'auto', background: '#ffffff' }}
@@ -632,7 +693,6 @@ export default function CounterBillModal({
             )}
           </div>
 
-          {/* Add Loose / Custom Item Bar */}
           <div className="card-box" style={{ padding: '10px 12px' }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
               <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)' }}>
@@ -701,28 +761,15 @@ export default function CounterBillModal({
             </div>
           </div>
 
-          {/* Vyapar-Style Shortcut Action Buttons */}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => focusRowInput(qtyRefs)}
-            >
-              Change Qty [F2]
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => focusRowInput(qtyRefs)}>
+              Qty [F2]
             </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => focusRowInput(rateRefs)}
-            >
-              Change Rate [F6]
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => focusRowInput(rateRefs)}>
+              Rate [F6]
             </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => focusRowInput(itemDiscRefs)}
-            >
-              Item Discount [F7]
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => focusRowInput(itemDiscRefs)}>
+              Item Disc [F7]
             </button>
             <button
               type="button"
@@ -737,7 +784,7 @@ export default function CounterBillModal({
                 }
               }}
             >
-              Remove Item [F4]
+              Remove [F4]
             </button>
             <button
               type="button"
@@ -757,21 +804,16 @@ export default function CounterBillModal({
                 billDiscInputRef.current?.select();
               }}
             >
-              Bill Discount [F9]
+              Discount [F9]
             </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => custInputRef.current?.focus()}
-            >
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => custInputRef.current?.focus()}>
               Customer [Alt+C]
             </button>
           </div>
         </div>
 
-        {/* RIGHT COLUMN: Customer + Payment + Summary + Save */}
+        {/* RIGHT COLUMN */}
         <div className="pos-right-col">
-          {/* Customer Box */}
           <div className="card-box" style={{ padding: '14px' }}>
             <strong style={{ fontSize: '0.88rem', display: 'block', marginBottom: '8px' }}>
               Customer Details [Alt+C]
@@ -832,7 +874,6 @@ export default function CounterBillModal({
             </div>
           </div>
 
-          {/* Bill Summary & Payment Box */}
           <div className="card-box" style={{ padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', color: 'var(--text-muted)' }}>
               <span>Items: {billItems.length} | Qty: {totalQty}</span>
@@ -892,82 +933,88 @@ export default function CounterBillModal({
               </strong>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-              <div className="form-field">
-                <label style={{ fontSize: '0.76rem' }}>Payment Mode</label>
-                <select
-                  className="select-control"
-                  style={{ padding: '6px 8px', fontSize: '0.84rem' }}
-                  value={paymentMethod}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setPaymentMethod(val);
-                    if (val === 'Udhaar / Credit') {
-                      setReceivedTouched(true);
-                      setReceivedInput('0');
-                    } else {
-                      setReceivedTouched(false);
-                      setReceivedInput('');
+            {/* Payment Quick Presets (Cash / UPI / Split / Udhaar / Pending) */}
+            <div>
+              <label style={{ fontSize: '0.76rem', fontWeight: 700, display: 'block', marginBottom: '6px' }}>
+                Payment Received (Supports Cash + UPI Split)
+              </label>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '5px' }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${payPreset === 'cash' ? 'btn-primary' : 'btn-secondary'}`}
+                  style={{ padding: '6px 4px', fontSize: '0.74rem' }}
+                  onClick={() => setPayPreset('cash')}
+                >
+                  All Cash
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${payPreset === 'upi' ? 'btn-primary' : 'btn-secondary'}`}
+                  style={{ padding: '6px 4px', fontSize: '0.74rem' }}
+                  onClick={() => setPayPreset('upi')}
+                >
+                  All UPI
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${payPreset === 'split' ? 'btn-primary' : 'btn-secondary'}`}
+                  style={{ padding: '6px 4px', fontSize: '0.74rem' }}
+                  onClick={() => {
+                    setPayPreset('split');
+                    if (!cashInput && !upiInput) {
+                      const half = Math.floor(total / 2);
+                      setCashInput(String(half));
+                      setUpiInput(String(total - half));
                     }
                   }}
                 >
-                  <option value="Cash">Cash</option>
-                  <option value="UPI / PhonePe / GPay">UPI / PhonePe / GPay</option>
-                  <option value="Bank Transfer">Bank Transfer</option>
-                  <option value="Udhaar / Credit">Udhaar / Credit</option>
-                </select>
-              </div>
-              <div className="form-field">
-                <label style={{ fontSize: '0.76rem' }}>Amount Received (₹)</label>
-                <input
-                  type="number"
-                  min="0"
-                  className="input-control"
-                  style={{ padding: '6px 8px', fontWeight: 700 }}
-                  placeholder={String(total)}
-                  value={receivedTouched ? receivedInput : String(total)}
-                  onChange={(e) => {
-                    setReceivedTouched(true);
-                    setReceivedInput(e.target.value);
-                  }}
-                  onFocus={(e) => e.target.select()}
-                />
+                  Cash+UPI
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${payPreset === 'udhaar' ? 'btn-danger' : 'btn-secondary'}`}
+                  style={{ padding: '6px 4px', fontSize: '0.74rem' }}
+                  onClick={() => setPayPreset('udhaar')}
+                >
+                  Udhaar
+                </button>
               </div>
             </div>
 
-            <div style={{ display: 'flex', gap: '6px' }}>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                style={{ flex: 1, fontSize: '0.76rem' }}
-                onClick={() => {
-                  setReceivedTouched(false);
-                  setReceivedInput('');
-                  if (paymentMethod === 'Udhaar / Credit') setPaymentMethod('Cash');
-                }}
-              >
-                Full Paid
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger btn-sm"
-                style={{ flex: 1, fontSize: '0.76rem' }}
-                onClick={() => {
-                  setPaymentMethod('Udhaar / Credit');
-                  setReceivedTouched(true);
-                  setReceivedInput('0');
-                }}
-              >
-                Full Udhaar (₹0)
-              </button>
-            </div>
+            {payPreset === 'split' && (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                <div className="form-field">
+                  <label style={{ fontSize: '0.75rem' }}>Cash Paid (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="input-control"
+                    style={{ padding: '6px 8px', fontWeight: 700 }}
+                    value={cashInput}
+                    onChange={(e) => setCashInput(e.target.value)}
+                    onFocus={(e) => e.target.select()}
+                  />
+                </div>
+                <div className="form-field">
+                  <label style={{ fontSize: '0.75rem' }}>UPI / Bank Paid (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="input-control"
+                    style={{ padding: '6px 8px', fontWeight: 700 }}
+                    value={upiInput}
+                    onChange={(e) => setUpiInput(e.target.value)}
+                    onFocus={(e) => e.target.select()}
+                  />
+                </div>
+              </div>
+            )}
 
-            {/* Change to Return OR Udhaar Due Indicator */}
             <div
               style={{
                 display: 'flex',
                 justifyContent: 'space-between',
-                fontSize: '0.86rem',
+                fontSize: '0.84rem',
                 fontWeight: 700,
                 padding: '6px 8px',
                 borderRadius: '6px',
@@ -975,8 +1022,16 @@ export default function CounterBillModal({
                 color: balanceDue > 0 ? 'var(--danger)' : 'var(--text)',
               }}
             >
-              <span>{balanceDue > 0 ? 'Balance Due (Udhaar):' : 'Change to Return:'}</span>
-              <span>{formatINR(balanceDue > 0 ? balanceDue : changeToReturn)}</span>
+              <span>
+                {payPreset === 'pending'
+                  ? 'Status: Unpaid (Will ask later)'
+                  : balanceDue > 0
+                  ? 'Balance Due (Udhaar):'
+                  : 'Change to Return:'}
+              </span>
+              {payPreset !== 'pending' && (
+                <span>{formatINR(balanceDue > 0 ? balanceDue : changeToReturn)}</span>
+              )}
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
@@ -1012,23 +1067,143 @@ export default function CounterBillModal({
             <button
               type="button"
               className="btn btn-primary btn-full"
-              style={{ padding: '12px' }}
+              style={{ padding: '11px' }}
               disabled={saving}
-              onClick={() => submitBill(true)}
+              onClick={() => submitBill(true, false)}
             >
-              {saving ? 'Saving Bill...' : 'Save & Open PDF Bill [Ctrl+Enter]'}
+              {saving ? 'Saving...' : 'Save & Open PDF Bill [Ctrl+Enter]'}
             </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm btn-full"
-              disabled={saving}
-              onClick={() => submitBill(false)}
-            >
-              Save Bill Only (Start Next)
-            </button>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={saving}
+                onClick={() => submitBill(true, true)}
+                title="Customer wants to see bill first before deciding Cash/UPI/Udhaar"
+              >
+                Save as Unpaid Bill
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={saving}
+                onClick={() => submitBill(false, false)}
+              >
+                Save Only (Next)
+              </button>
+            </div>
           </div>
         </div>
       </div>
+
+      {/* Customer Screen Preview Modal (Show Total & QR BEFORE Saving!) */}
+      {showCustomerPreview && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(16, 24, 20, 0.7)',
+            zIndex: 96,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+          onClick={() => setShowCustomerPreview(false)}
+        >
+          <div
+            className="card-box"
+            style={{ width: '100%', maxWidth: '520px', textAlign: 'center', boxShadow: 'var(--shadow-lg)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 style={{ fontSize: '1.3rem', color: 'var(--green-dark)', marginBottom: '4px' }}>
+              DEWASI MART &mdash; Bill Preview
+            </h2>
+            <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)', marginBottom: '12px' }}>
+              {custName ? `Customer: ${custName}` : 'Customer Bill Summary'} ({billItems.length} items, Qty: {totalQty})
+            </p>
+
+            <div
+              style={{
+                maxHeight: '160px',
+                overflowY: 'auto',
+                textAlign: 'left',
+                background: 'var(--surface)',
+                border: '1px solid var(--border)',
+                borderRadius: '8px',
+                padding: '10px 12px',
+                fontSize: '0.84rem',
+                marginBottom: '12px',
+              }}
+            >
+              {billItems.map((i, idx) => {
+                const amt = Math.max(
+                  0,
+                  (Number(i.price) || 0) * Math.max(1, Number(i.quantity) || 1) -
+                    (Number(i.itemDiscount) || 0)
+                );
+                return (
+                  <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 0' }}>
+                    <span>{i.name} &times; {i.quantity}</span>
+                    <strong>{formatINR(amt)}</strong>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div
+              style={{
+                fontSize: '1.8rem',
+                fontWeight: 800,
+                color: 'var(--green-dark)',
+                marginBottom: '10px',
+              }}
+            >
+              Total Payable: {formatINR(total)}
+            </div>
+
+            {previewQrUrl && (
+              <div style={{ marginBottom: '14px' }}>
+                <img
+                  src={previewQrUrl}
+                  alt="UPI QR"
+                  style={{
+                    width: '190px',
+                    height: '190px',
+                    border: '1px solid var(--green-border)',
+                    borderRadius: '10px',
+                    padding: '6px',
+                    background: '#fff',
+                  }}
+                />
+                <div style={{ fontSize: '0.8rem', fontWeight: 700, marginTop: '4px' }}>
+                  Scan to Pay Exact {formatINR(total)} &bull; {STORE_UPI_ID}
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ flex: 1 }}
+                onClick={() => setShowCustomerPreview(false)}
+              >
+                Back to Enter Cash / UPI Received
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={saving}
+                onClick={() => submitBill(true, true)}
+              >
+                Print Unpaid Bill First
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
