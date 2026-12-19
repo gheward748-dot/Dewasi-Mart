@@ -52,6 +52,7 @@ async function ensureProductsSeeded() {
 }
 
 export const dataService = {
+  // --- PRODUCTS ---
   async getProducts() {
     const snap = await getDocs(collection(db, 'products'));
     if (snap.empty) {
@@ -81,6 +82,7 @@ export const dataService = {
     return this.getProducts();
   },
 
+  // --- ORDERS & BILLS ---
   async getOrders() {
     const q = query(collection(db, 'orders'), orderBy('createdAt', 'desc'));
     const snap = await getDocs(q);
@@ -196,6 +198,158 @@ export const dataService = {
     return this.getOrders();
   },
 
+  // --- SUPPLIER PURCHASES (STOCK INWARD) ---
+  async getPurchases() {
+    const q = query(collection(db, 'purchases'), orderBy('createdAt', 'desc'));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+  },
+
+  async createPurchase(purchasePayload, addStock = true) {
+    const purId = `DM-PUR-${Math.floor(1000 + Math.random() * 9000)}`;
+    const newPurchase = {
+      ...purchasePayload,
+      id: purId,
+      createdAt: purchasePayload.createdAt || new Date().toISOString(),
+    };
+    await setDoc(doc(db, 'purchases', purId), newPurchase);
+
+    if (addStock) {
+      const snap = await getDocs(collection(db, 'products'));
+      const batch = writeBatch(db);
+      let hasUpdates = false;
+      snap.docs.forEach((d) => {
+        const prod = d.data();
+        const boughtLines = (purchasePayload.items || []).filter((i) => i.productId === d.id);
+        const boughtQty = boughtLines.reduce((sum, i) => sum + Number(i.quantity || 0), 0);
+        if (boughtQty > 0) {
+          hasUpdates = true;
+          const latestCost = Number(boughtLines[boughtLines.length - 1].costPrice) || Number(prod.purchasePrice || 0);
+          batch.update(doc(db, 'products', d.id), {
+            stock: Number(prod.stock || 0) + boughtQty,
+            purchasePrice: latestCost > 0 ? latestCost : Number(prod.purchasePrice || 0),
+          });
+        }
+      });
+      if (hasUpdates) {
+        await batch.commit();
+      }
+    }
+
+    const [purchases, products] = await Promise.all([this.getPurchases(), this.getProducts()]);
+    return { newPurchase, purchases, products };
+  },
+
+  async updatePurchasePayment(purchaseId, paidAmount) {
+    await updateDoc(doc(db, 'purchases', purchaseId), { paidAmount });
+    return this.getPurchases();
+  },
+
+  async deletePurchase(purchaseId) {
+    await deleteDoc(doc(db, 'purchases', purchaseId));
+    return this.getPurchases();
+  },
+
+  // --- SALES RETURNS ---
+  async getReturns() {
+    const q = query(collection(db, 'returns'), orderBy('createdAt', 'desc'));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+  },
+
+  async createSalesReturn(returnPayload, restoreStock = true) {
+    const retId = `DM-RET-${Math.floor(1000 + Math.random() * 9000)}`;
+    const newReturn = {
+      ...returnPayload,
+      id: retId,
+      createdAt: new Date().toISOString(),
+    };
+    await setDoc(doc(db, 'returns', retId), newReturn);
+
+    if (restoreStock) {
+      const snap = await getDocs(collection(db, 'products'));
+      const batch = writeBatch(db);
+      let hasUpdates = false;
+      snap.docs.forEach((d) => {
+        const prod = d.data();
+        const returnedQty = (returnPayload.items || [])
+          .filter((i) => i.productId === d.id)
+          .reduce((sum, i) => sum + Number(i.quantity || 0), 0);
+        if (returnedQty > 0) {
+          hasUpdates = true;
+          batch.update(doc(db, 'products', d.id), {
+            stock: Number(prod.stock || 0) + returnedQty,
+          });
+        }
+      });
+      if (hasUpdates) {
+        await batch.commit();
+      }
+    }
+
+    // Apply credit adjustment on the linked bill if refundMode === 'Adjust against Udhaar'
+    if (returnPayload.orderId && returnPayload.refundMode === 'Adjust against Udhaar') {
+      const orderRef = doc(db, 'orders', returnPayload.orderId);
+      const orderSnap = await getDoc(orderRef);
+      if (orderSnap.exists()) {
+        const prevCredit = Number(orderSnap.data().returnCreditApplied || 0);
+        await updateDoc(orderRef, {
+          returnCreditApplied: prevCredit + Number(returnPayload.total || 0),
+        });
+      }
+    }
+
+    const [returns, orders, products] = await Promise.all([
+      this.getReturns(),
+      this.getOrders(),
+      this.getProducts(),
+    ]);
+    return { newReturn, returns, orders, products };
+  },
+
+  async deleteReturn(returnId) {
+    await deleteDoc(doc(db, 'returns', returnId));
+    return this.getReturns();
+  },
+
+  // --- CASH BOOK / EXPENSES ---
+  async getExpenses() {
+    const q = query(collection(db, 'expenses'), orderBy('createdAt', 'desc'));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+  },
+
+  async saveExpense(entry) {
+    const entryId = entry.id || `DM-EXP-${Math.floor(1000 + Math.random() * 9000)}`;
+    const payload = {
+      ...entry,
+      id: entryId,
+      createdAt: entry.createdAt || new Date().toISOString(),
+    };
+    await setDoc(doc(db, 'expenses', entryId), payload);
+    return this.getExpenses();
+  },
+
+  async deleteExpense(entryId) {
+    await deleteDoc(doc(db, 'expenses', entryId));
+    return this.getExpenses();
+  },
+
+  // --- OWNER SECURITY PASSWORD ---
+  async getOwnerSecuritySettings() {
+    const snap = await getDoc(doc(db, 'settings', 'security'));
+    return snap.exists() ? snap.data() : null;
+  },
+
+  async saveOwnerSecurityPassword(ownerPassword) {
+    await setDoc(
+      doc(db, 'settings', 'security'),
+      { ownerPassword, updatedAt: new Date().toISOString() },
+      { merge: true }
+    );
+  },
+
+  // --- LOCAL GUEST STORAGE ---
   loadMyOrders() {
     return readStorage(KEYS.MY_ORDERS, []);
   },
