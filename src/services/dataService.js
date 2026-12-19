@@ -52,7 +52,6 @@ async function ensureProductsSeeded() {
 }
 
 export const dataService = {
-  // --- PRODUCTS ---
   async getProducts() {
     const snap = await getDocs(collection(db, 'products'));
     if (snap.empty) {
@@ -82,7 +81,6 @@ export const dataService = {
     return this.getProducts();
   },
 
-  // --- ORDERS & BILLS ---
   async getOrders() {
     const q = query(collection(db, 'orders'), orderBy('createdAt', 'desc'));
     const snap = await getDocs(q);
@@ -198,7 +196,6 @@ export const dataService = {
     return this.getOrders();
   },
 
-  // --- SUPPLIER PURCHASES (STOCK INWARD) ---
   async getPurchases() {
     const q = query(collection(db, 'purchases'), orderBy('createdAt', 'desc'));
     const snap = await getDocs(q);
@@ -224,7 +221,9 @@ export const dataService = {
         const boughtQty = boughtLines.reduce((sum, i) => sum + Number(i.quantity || 0), 0);
         if (boughtQty > 0) {
           hasUpdates = true;
-          const latestCost = Number(boughtLines[boughtLines.length - 1].costPrice) || Number(prod.purchasePrice || 0);
+          const latestCost =
+            Number(boughtLines[boughtLines.length - 1].costPrice) ||
+            Number(prod.purchasePrice || 0);
           batch.update(doc(db, 'products', d.id), {
             stock: Number(prod.stock || 0) + boughtQty,
             purchasePrice: latestCost > 0 ? latestCost : Number(prod.purchasePrice || 0),
@@ -250,7 +249,6 @@ export const dataService = {
     return this.getPurchases();
   },
 
-  // --- SALES RETURNS ---
   async getReturns() {
     const q = query(collection(db, 'returns'), orderBy('createdAt', 'desc'));
     const snap = await getDocs(q);
@@ -287,7 +285,6 @@ export const dataService = {
       }
     }
 
-    // Apply credit adjustment on the linked bill if refundMode === 'Adjust against Udhaar'
     if (returnPayload.orderId && returnPayload.refundMode === 'Adjust against Udhaar') {
       const orderRef = doc(db, 'orders', returnPayload.orderId);
       const orderSnap = await getDoc(orderRef);
@@ -312,7 +309,6 @@ export const dataService = {
     return this.getReturns();
   },
 
-  // --- CASH BOOK / EXPENSES ---
   async getExpenses() {
     const q = query(collection(db, 'expenses'), orderBy('createdAt', 'desc'));
     const snap = await getDocs(q);
@@ -335,7 +331,6 @@ export const dataService = {
     return this.getExpenses();
   },
 
-  // --- OWNER SECURITY PASSWORD ---
   async getOwnerSecuritySettings() {
     const snap = await getDoc(doc(db, 'settings', 'security'));
     return snap.exists() ? snap.data() : null;
@@ -349,7 +344,20 @@ export const dataService = {
     );
   },
 
-  // --- LOCAL GUEST STORAGE ---
+  async getAccountingSettings() {
+    const snap = await getDoc(doc(db, 'settings', 'accounting'));
+    return snap.exists() ? snap.data() : null;
+  },
+
+  async saveAccountingSettings(fields) {
+    await setDoc(
+      doc(db, 'settings', 'accounting'),
+      { ...fields, updatedAt: new Date().toISOString() },
+      { merge: true }
+    );
+    return fields;
+  },
+
   loadMyOrders() {
     return readStorage(KEYS.MY_ORDERS, []);
   },
