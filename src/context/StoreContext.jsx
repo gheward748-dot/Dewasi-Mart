@@ -62,9 +62,18 @@ export function StoreProvider({ children }) {
   const [products, setProducts] = useState([]);
   const [orders, setOrders] = useState(() => dataService.loadMyOrders());
   const [adminOrders, setAdminOrders] = useState([]);
+  const [adminPurchases, setAdminPurchases] = useState([]);
+  const [adminReturns, setAdminReturns] = useState([]);
+  const [adminExpenses, setAdminExpenses] = useState([]);
+
   const [adminUser, setAdminUser] = useState(null);
   const [customerUser, setCustomerUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
+
+  // Owner Security Lock (for Profits, Balance Sheet, Delete, Sales Return)
+  const [ownerPasswordSet, setOwnerPasswordSet] = useState(false);
+  const [storedOwnerPassword, setStoredOwnerPassword] = useState('');
+  const [ownerUnlockedUntil, setOwnerUnlockedUntil] = useState(0);
 
   const [cart, setCart] = useState(() => dataService.loadCart());
   const [customerProfile, setCustomerProfile] = useState(() => dataService.loadCustomerProfile());
@@ -79,6 +88,8 @@ export function StoreProvider({ children }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [cartOpen, setCartOpen] = useState(false);
   const [lastOrder, setLastOrder] = useState(() => dataService.loadLastOrder());
+
+  const isOwnerUnlocked = ownerUnlockedUntil > Date.now();
 
   const showToast = (message) => {
     setToast(message);
@@ -116,13 +127,30 @@ export function StoreProvider({ children }) {
     }
   };
 
-  const loadAdminOrders = async () => {
+  const loadAdminSuiteData = async () => {
     try {
-      const loaded = await dataService.getOrders();
-      setAdminOrders(loaded);
+      const [loadedOrders, loadedPurchases, loadedReturns, loadedExpenses, sec] =
+        await Promise.all([
+          dataService.getOrders(),
+          dataService.getPurchases(),
+          dataService.getReturns(),
+          dataService.getExpenses(),
+          dataService.getOwnerSecuritySettings(),
+        ]);
+      setAdminOrders(loadedOrders);
+      setAdminPurchases(loadedPurchases);
+      setAdminReturns(loadedReturns);
+      setAdminExpenses(loadedExpenses);
+      if (sec?.ownerPassword) {
+        setOwnerPasswordSet(true);
+        setStoredOwnerPassword(sec.ownerPassword);
+      } else {
+        setOwnerPasswordSet(false);
+        setStoredOwnerPassword('');
+      }
     } catch (err) {
-      console.error('Admin orders load error:', err);
-      showToast('Could not load orders from cloud.');
+      console.error('Admin suite load error:', err);
+      showToast('Could not load all admin cloud records. Check Firestore Rules.');
     }
   };
 
@@ -170,12 +198,20 @@ export function StoreProvider({ children }) {
       if (user) {
         await loadCustomerCloudData(user);
         if (isAdmin) {
-          await loadAdminOrders();
+          await loadAdminSuiteData();
         } else {
           setAdminOrders([]);
+          setAdminPurchases([]);
+          setAdminReturns([]);
+          setAdminExpenses([]);
+          setOwnerUnlockedUntil(0);
         }
       } else {
         setAdminOrders([]);
+        setAdminPurchases([]);
+        setAdminReturns([]);
+        setAdminExpenses([]);
+        setOwnerUnlockedUntil(0);
         setOrders(dataService.loadMyOrders());
         setCustomerProfile(dataService.loadCustomerProfile());
       }
@@ -326,6 +362,7 @@ export function StoreProvider({ children }) {
       name: item.product.name,
       unit: item.product.unit,
       price: item.product.price,
+      costPrice: Number(item.product.purchasePrice || 0),
       quantity: item.quantity,
     }));
 
@@ -353,11 +390,39 @@ export function StoreProvider({ children }) {
     setLastOrder(newOrder);
     clearCart();
     if (adminUser) {
-      loadAdminOrders();
+      loadAdminSuiteData();
     }
     return newOrder;
   };
 
+  // --- OWNER SECURITY LOCK ACTIONS ---
+  const setupOrVerifyOwnerPassword = async (enteredPassword) => {
+    const clean = enteredPassword.trim();
+    if (clean.length < 4) {
+      throw new Error('Owner Lock Password must be at least 4 characters.');
+    }
+    if (!ownerPasswordSet) {
+      await dataService.saveOwnerSecurityPassword(clean);
+      setStoredOwnerPassword(clean);
+      setOwnerPasswordSet(true);
+      setOwnerUnlockedUntil(Date.now() + 20 * 60 * 1000);
+      showToast('Owner Lock Password created & unlocked for 20 minutes!');
+      return true;
+    }
+    if (clean !== storedOwnerPassword) {
+      throw new Error('Incorrect Owner Password.');
+    }
+    setOwnerUnlockedUntil(Date.now() + 20 * 60 * 1000);
+    showToast('Owner access unlocked for 20 minutes');
+    return true;
+  };
+
+  const lockOwnerAccess = () => {
+    setOwnerUnlockedUntil(0);
+    showToast('Restricted actions locked');
+  };
+
+  // --- ADMIN CRUD ACTIONS ---
   const saveProductAdmin = async (product) => {
     const updated = await dataService.saveProduct(product);
     setProducts(updated);
@@ -404,6 +469,55 @@ export function StoreProvider({ children }) {
     showToast(`Order ${orderId} deleted`);
   };
 
+  const createPurchaseAdmin = async (purchasePayload, addStock = true) => {
+    const { newPurchase, purchases, products: updatedProducts } =
+      await dataService.createPurchase(purchasePayload, addStock);
+    setAdminPurchases(purchases);
+    setProducts(updatedProducts);
+    showToast(`Purchase ${newPurchase.id} saved & stock updated!`);
+    return newPurchase;
+  };
+
+  const updatePurchasePaymentAdmin = async (purchaseId, paidAmount) => {
+    const updated = await dataService.updatePurchasePayment(purchaseId, paidAmount);
+    setAdminPurchases(updated);
+    showToast('Supplier payment updated');
+  };
+
+  const deletePurchaseAdmin = async (purchaseId) => {
+    const updated = await dataService.deletePurchase(purchaseId);
+    setAdminPurchases(updated);
+    showToast(`Purchase ${purchaseId} deleted`);
+  };
+
+  const createSalesReturnAdmin = async (returnPayload, restoreStock = true) => {
+    const { newReturn, returns, orders: updatedOrders, products: updatedProducts } =
+      await dataService.createSalesReturn(returnPayload, restoreStock);
+    setAdminReturns(returns);
+    setAdminOrders(updatedOrders);
+    setProducts(updatedProducts);
+    showToast(`Sales Return ${newReturn.id} recorded!`);
+    return newReturn;
+  };
+
+  const deleteReturnAdmin = async (returnId) => {
+    const updated = await dataService.deleteReturn(returnId);
+    setAdminReturns(updated);
+    showToast(`Return ${returnId} deleted`);
+  };
+
+  const saveExpenseAdmin = async (entry) => {
+    const updated = await dataService.saveExpense(entry);
+    setAdminExpenses(updated);
+    showToast('Cash Book entry saved');
+  };
+
+  const deleteExpenseAdmin = async (entryId) => {
+    const updated = await dataService.deleteExpense(entryId);
+    setAdminExpenses(updated);
+    showToast('Cash Book entry deleted');
+  };
+
   const resetCatalogAdmin = async () => {
     const fresh = await dataService.resetDemoCatalog();
     setProducts(fresh);
@@ -414,9 +528,14 @@ export function StoreProvider({ children }) {
     products,
     orders,
     adminOrders,
+    adminPurchases,
+    adminReturns,
+    adminExpenses,
     adminUser,
     customerUser,
     authLoading,
+    ownerPasswordSet,
+    isOwnerUnlocked,
     cart,
     cartItemsDetailed,
     cartCount,
@@ -438,7 +557,7 @@ export function StoreProvider({ children }) {
     setSelectedCategory,
     navigate,
     loadInitialData,
-    loadAdminOrders,
+    loadAdminOrders: loadAdminSuiteData,
     addToCart,
     updateCartQty,
     removeFromCart,
@@ -449,6 +568,8 @@ export function StoreProvider({ children }) {
     registerWithPhone,
     logoutCustomer,
     placeOrder,
+    setupOrVerifyOwnerPassword,
+    lockOwnerAccess,
     saveProductAdmin,
     deleteProductAdmin,
     updateOrderStatusAdmin,
@@ -456,6 +577,13 @@ export function StoreProvider({ children }) {
     recordKhataPaymentsAdmin,
     createCounterBillAdmin,
     deleteOrderAdmin,
+    createPurchaseAdmin,
+    updatePurchasePaymentAdmin,
+    deletePurchaseAdmin,
+    createSalesReturnAdmin,
+    deleteReturnAdmin,
+    saveExpenseAdmin,
+    deleteExpenseAdmin,
     resetCatalogAdmin,
     showToast,
   };
