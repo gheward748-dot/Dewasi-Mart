@@ -13,12 +13,13 @@ export default function KhataTab({
   showToast,
 }) {
   const [search, setSearch] = useState('');
-  const [filterMode, setFilterMode] = useState('due'); // 'due' | 'all'
+  const [filterMode, setFilterMode] = useState('due');
   const [expandedKey, setExpandedKey] = useState(null);
   const [payModalCustomer, setPayModalCustomer] = useState(null);
 
-  const [payAmount, setPayAmount] = useState('');
-  const [payMethod, setPayMethod] = useState('Cash');
+  // Split Cash + UPI manual fields (empty by default!)
+  const [payCash, setPayCash] = useState('');
+  const [payUpi, setPayUpi] = useState('');
   const [payNote, setPayNote] = useState('');
   const [targetBillId, setTargetBillId] = useState('AUTO');
   const [savingPay, setSavingPay] = useState(false);
@@ -63,6 +64,7 @@ export default function KhataTab({
       const isKhataBill =
         hasPaidField ||
         o.paymentMethod === 'Udhaar / Credit' ||
+        o.paymentMethod === 'Payment Pending' ||
         o.source === 'Shop Counter' ||
         Number(o.returnCreditApplied || 0) > 0 ||
         (o.paymentHistory && o.paymentHistory.length > 0);
@@ -86,7 +88,6 @@ export default function KhataTab({
         billDue,
       });
 
-      // Ledger Debit Entry for the Bill
       acc.rawEvents.push({
         date: o.createdAt,
         ref: o.id,
@@ -95,7 +96,6 @@ export default function KhataTab({
         credit: 0,
       });
 
-      // Separate any upfront payment at billing time from later paymentHistory entries
       const historySum = (o.paymentHistory || []).reduce(
         (s, p) => s + (Number(p.amount) || 0),
         0
@@ -122,7 +122,6 @@ export default function KhataTab({
       });
     });
 
-    // Include Sales Returns adjusted against Udhaar in Ledger
     returns.forEach((ret) => {
       if (ret.refundMode !== 'Adjust against Udhaar') return;
       const key = getCustomerKey(ret.customer);
@@ -176,24 +175,31 @@ export default function KhataTab({
 
   const openReceivePayment = (acc) => {
     setPayModalCustomer(acc);
-    setPayAmount(''); // Empty by default so owner types amount manually!
-    setPayMethod('Cash');
+    setPayCash('');
+    setPayUpi('');
     setPayNote('');
     setTargetBillId('AUTO');
   };
+
+  const totalEntering = Math.round((Number(payCash) || 0) + (Number(payUpi) || 0));
 
   const handleSavePayment = async (e) => {
     e.preventDefault();
     if (!payModalCustomer) return;
 
-    const amt = Math.round(Number(payAmount) || 0);
-    if (amt <= 0) {
-      showToast('Enter a valid payment amount greater than ₹0.');
+    const cashAmt = Math.max(0, Math.round(Number(payCash) || 0));
+    const upiAmt = Math.max(0, Math.round(Number(payUpi) || 0));
+    const totalAmt = cashAmt + upiAmt;
+
+    if (totalAmt <= 0) {
+      showToast('Enter Cash or UPI amount greater than ₹0.');
       return;
     }
-    if (amt > payModalCustomer.totalDue) {
+    if (totalAmt > payModalCustomer.totalDue) {
       showToast(
-        `Amount cannot exceed customer's total due (${formatINR(payModalCustomer.totalDue)}).`
+        `Total (${formatINR(totalAmt)}) cannot exceed customer's due (${formatINR(
+          payModalCustomer.totalDue
+        )}).`
       );
       return;
     }
@@ -206,29 +212,46 @@ export default function KhataTab({
         showToast('Selected bill has no pending due.');
         return;
       }
-      if (amt > specific.billDue) {
+      if (totalAmt > specific.billDue) {
         showToast(
-          `Selected bill ${specific.id} only has ${formatINR(specific.billDue)} due. Choose "Auto" to spread across multiple bills.`
+          `Bill ${specific.id} only has ${formatINR(specific.billDue)} due. Choose "Auto" to spread across bills.`
         );
         return;
       }
       billsToPay = [specific];
     }
 
-    let remaining = amt;
+    let remCash = cashAmt;
+    let remUpi = upiAmt;
     const nowIso = new Date().toISOString();
     const updates = [];
 
     billsToPay.forEach((bill, idx) => {
-      if (remaining <= 0) return;
-      const applied = Math.min(remaining, bill.billDue);
-      if (applied <= 0) return;
+      const totalRem = remCash + remUpi;
+      if (totalRem <= 0) return;
 
-      const newPaid = bill.billPaid + applied;
+      const appliedTotal = Math.min(totalRem, bill.billDue);
+      if (appliedTotal <= 0) return;
+
+      const appliedCash = Math.min(remCash, appliedTotal);
+      const appliedUpi = Math.min(remUpi, appliedTotal - appliedCash);
+      remCash -= appliedCash;
+      remUpi -= appliedUpi;
+
+      const methodStr =
+        appliedCash > 0 && appliedUpi > 0
+          ? 'Cash + UPI'
+          : appliedUpi > 0
+          ? 'UPI / PhonePe / GPay'
+          : 'Cash';
+
+      const newPaid = bill.billPaid + appliedTotal;
       const entry = {
         id: `PAY-${Date.now()}-${idx}`,
-        amount: applied,
-        method: payMethod,
+        amount: appliedTotal,
+        cashAmount: appliedCash,
+        upiAmount: appliedUpi,
+        method: methodStr,
         date: nowIso,
         note: payNote.trim(),
       };
@@ -237,8 +260,14 @@ export default function KhataTab({
         paidAmount: newPaid,
         paymentHistory: [...(bill.paymentHistory || []), entry],
       });
-      remaining -= applied;
     });
+
+    const summaryMethod =
+      cashAmt > 0 && upiAmt > 0
+        ? `Cash ${formatINR(cashAmt)} + UPI ${formatINR(upiAmt)}`
+        : upiAmt > 0
+        ? 'UPI / PhonePe / GPay'
+        : 'Cash';
 
     setSavingPay(true);
     try {
@@ -246,9 +275,9 @@ export default function KhataTab({
       setLastReceipt({
         name: payModalCustomer.name,
         phone: payModalCustomer.phone,
-        paid: amt,
-        method: payMethod,
-        remainingDue: Math.max(0, payModalCustomer.totalDue - amt),
+        paid: totalAmt,
+        method: summaryMethod,
+        remainingDue: Math.max(0, payModalCustomer.totalDue - totalAmt),
       });
       setPayModalCustomer(null);
     } catch (err) {
@@ -460,7 +489,6 @@ export default function KhataTab({
                             type="button"
                             className="btn btn-secondary btn-sm"
                             onClick={() => onOpenQr(acc.totalDue, `Udhaar ${acc.name}`)}
-                            title="Fixed-amount UPI QR for this balance"
                           >
                             QR
                           </button>
@@ -583,11 +611,11 @@ export default function KhataTab({
         >
           <div
             className="card-box"
-            style={{ width: '100%', maxWidth: '460px', boxShadow: 'var(--shadow-lg)' }}
+            style={{ width: '100%', maxWidth: '480px', boxShadow: 'var(--shadow-lg)' }}
             onClick={(e) => e.stopPropagation()}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-              <h3 style={{ fontSize: '1.15rem' }}>Receive Udhaar Payment</h3>
+              <h3 style={{ fontSize: '1.15rem' }}>Receive Udhaar Payment (Cash + UPI)</h3>
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
@@ -604,28 +632,60 @@ export default function KhataTab({
             </div>
 
             <form onSubmit={handleSavePayment} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <div className="form-field">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <label>Amount Received (₹) *</label>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                <div className="form-field">
+                  <label>Cash Received (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="input-control"
+                    placeholder="Type Cash ₹"
+                    value={payCash}
+                    onChange={(e) => setPayCash(e.target.value)}
+                    autoFocus
+                  />
+                </div>
+                <div className="form-field">
+                  <label>UPI / Bank Received (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="input-control"
+                    placeholder="Type UPI ₹"
+                    value={payUpi}
+                    onChange={(e) => setPayUpi(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.84rem' }}>
+                <span>
+                  Total Entering: <strong style={{ color: 'var(--green-dark)' }}>{formatINR(totalEntering)}</strong>
+                </span>
+                <div style={{ display: 'flex', gap: '6px' }}>
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
-                    style={{ fontSize: '0.75rem', padding: '2px 6px' }}
-                    onClick={() => setPayAmount(String(payModalCustomer.totalDue))}
+                    style={{ fontSize: '0.74rem', padding: '2px 6px' }}
+                    onClick={() => {
+                      setPayCash(String(payModalCustomer.totalDue));
+                      setPayUpi('');
+                    }}
                   >
-                    Fill Full ({formatINR(payModalCustomer.totalDue)})
+                    Fill All Cash
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ fontSize: '0.74rem', padding: '2px 6px' }}
+                    onClick={() => {
+                      setPayCash('');
+                      setPayUpi(String(payModalCustomer.totalDue));
+                    }}
+                  >
+                    Fill All UPI
                   </button>
                 </div>
-                <input
-                  type="number"
-                  min="1"
-                  max={payModalCustomer.totalDue}
-                  className="input-control"
-                  placeholder="Type received amount manually..."
-                  value={payAmount}
-                  onChange={(e) => setPayAmount(e.target.value)}
-                  autoFocus
-                />
               </div>
 
               <div className="form-field">
@@ -647,23 +707,10 @@ export default function KhataTab({
               </div>
 
               <div className="form-field">
-                <label>Payment Mode</label>
-                <select
-                  className="select-control"
-                  value={payMethod}
-                  onChange={(e) => setPayMethod(e.target.value)}
-                >
-                  <option value="Cash">Cash</option>
-                  <option value="UPI / PhonePe / GPay">UPI / PhonePe / GPay</option>
-                  <option value="Bank Transfer">Bank Transfer</option>
-                </select>
-              </div>
-
-              <div className="form-field">
                 <label>Note (optional)</label>
                 <input
                   className="input-control"
-                  placeholder="e.g., Paid at counter"
+                  placeholder="e.g., Half cash + half GPay"
                   value={payNote}
                   onChange={(e) => setPayNote(e.target.value)}
                 />
