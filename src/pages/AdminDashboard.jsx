@@ -123,26 +123,22 @@ export default function AdminDashboard() {
   const [authError, setAuthError] = useState('');
   const [signingIn, setSigningIn] = useState(false);
 
-  const [activeTab, setActiveTab] = useState('products');
+  const [activeTab, setActiveTab] = useState('orders');
 
-  // Product & Inventory Filters
   const [prodSearch, setProdSearch] = useState('');
   const [prodCategory, setProdCategory] = useState('All');
   const [prodSort, setProdSort] = useState('name-asc');
   const [stockFilter, setStockFilter] = useState('all');
   const [customStockInputs, setCustomStockInputs] = useState({});
 
-  // Order Filters & Modals
   const [orderSearch, setOrderSearch] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState('All');
   const [activeBillOrderId, setActiveBillOrderId] = useState(null);
   const [showCounterBill, setShowCounterBill] = useState(false);
   const [qrModalData, setQrModalData] = useState(null);
 
-  // Owner Security Lock Prompt State
   const [pendingLockedAction, setPendingLockedAction] = useState(null);
 
-  // Add/Edit Product Form
   const [editingForm, setEditingForm] = useState(null);
   const [isNewProduct, setIsNewProduct] = useState(false);
   const [formError, setFormError] = useState('');
@@ -419,7 +415,7 @@ export default function AdminDashboard() {
   };
 
   const handleResetCatalog = () => {
-    requireOwnerAuth('Restore Default Catalog', () => {
+    requireOwnerAuth('Restore Default Starter Items', () => {
       if (
         window.confirm(
           'Are you sure? This will reset the 20 starter items back to their default prices and stock (your custom added items stay).'
@@ -499,7 +495,9 @@ export default function AdminDashboard() {
         'Items',
         'Discount (INR)',
         'Total (INR)',
-        'Paid (INR)',
+        'Cash Paid (INR)',
+        'UPI Paid (INR)',
+        'Total Paid (INR)',
         'Mode',
         'Status',
       ],
@@ -513,6 +511,8 @@ export default function AdminDashboard() {
         (o.items || []).map((i) => `${i.name} x${i.quantity}`).join(' | '),
         o.discount || 0,
         o.total,
+        o.cashPaid ?? '',
+        o.upiPaid ?? '',
         o.paidAmount ?? '',
         o.paymentMethod,
         o.status,
@@ -584,65 +584,281 @@ export default function AdminDashboard() {
     );
   }
 
-  return (
-    <div className="admin-shell">
-      <header className="admin-topbar">
-        <div
-          className="container"
-          style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}
-        >
-          <div>
-            <strong style={{ fontSize: '1.1rem' }}>DEWASI MART &mdash; Business &amp; Billing Suite</strong>
-            <div style={{ fontSize: '0.78rem', color: '#86efac' }}>
-              Cloud Connected ({adminUser.email}) &bull;{' '}
-              {isOwnerUnlocked ? 'Owner Access Unlocked' : 'Staff Safe Mode (Restricted Actions Locked)'}
-            </div>
-          </div>
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => setShowCounterBill(true)}
-            >
-              + Counter POS
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => setQrModalData({ amount: '', note: '' })}
-            >
-              UPI QR
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => {
-                if (isOwnerUnlocked) {
-                  lockOwnerAccess();
-                  if (activeTab === 'reports') setActiveTab('products');
-                } else {
-                  requireOwnerAuth('Unlock Owner Mode', () => {});
-                }
-              }}
-            >
-              {isOwnerUnlocked ? 'Lock Owner' : 'Unlock Owner'}
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => navigate('home')}
-            >
-              Storefront
-            </button>
-            <button type="button" className="btn btn-danger btn-sm" onClick={handleLogout}>
-              Sign Out
-            </button>
-          </div>
-        </div>
-      </header>
+  const TAB_TITLES = {
+    orders: { title: 'Orders & Billing', sub: 'Manage online orders, counter bills, split payments & PDFs' },
+    khata: { title: 'Khata / Debtors Ledger', sub: 'Party-wise credit balances, manual receipts & statements' },
+    products: { title: 'Product Catalog', sub: 'Manage items, purchase costs, selling prices & photos' },
+    inventory: { title: 'Inventory & Stock Value', sub: 'Track stock levels, alerts & 1-click stock valuation' },
+    cashbook: { title: 'Cash Book, Purchases & Returns', sub: 'Track Cash Drawer, UPI Bank, supplier purchases & returns' },
+    reports: { title: 'Reports & Balance Sheet', sub: 'Monthly sales chart, profit reports, cash flow & assets' },
+  };
 
-      <main className="container" style={{ paddingBottom: '48px' }}>
-        <div className="admin-stats">
+  const currentMeta = TAB_TITLES[activeTab] || TAB_TITLES.orders;
+
+  return (
+    <div className="suite-layout">
+      <style>{`
+        .suite-layout {
+          display: flex;
+          min-height: 100vh;
+          background: var(--surface);
+        }
+        .suite-sidebar {
+          width: 248px;
+          flex-shrink: 0;
+          background: #141816;
+          color: #e2e8e4;
+          display: flex;
+          flex-direction: column;
+          padding: 18px 14px;
+          gap: 14px;
+          position: sticky;
+          top: 0;
+          height: 100vh;
+          overflow-y: auto;
+        }
+        .suite-nav-list {
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+        }
+        .suite-nav-btn {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          width: 100%;
+          padding: 10px 12px;
+          border-radius: 8px;
+          border: none;
+          background: transparent;
+          color: #cbd5cf;
+          font-size: 0.87rem;
+          font-weight: 500;
+          text-align: left;
+          transition: background 0.14s ease, color 0.14s ease;
+        }
+        .suite-nav-btn:hover {
+          background: rgba(255, 255, 255, 0.08);
+          color: #ffffff;
+        }
+        .suite-nav-btn.active {
+          background: var(--green);
+          color: #ffffff;
+          font-weight: 700;
+        }
+        .suite-nav-pill {
+          font-size: 0.72rem;
+          padding: 2px 7px;
+          border-radius: 999px;
+          background: rgba(255, 255, 255, 0.12);
+          color: #e2e8e4;
+        }
+        .suite-nav-btn.active .suite-nav-pill {
+          background: rgba(255, 255, 255, 0.24);
+          color: #ffffff;
+        }
+        .suite-main {
+          flex: 1;
+          min-width: 0;
+          padding: 22px 26px 48px;
+        }
+        .suite-section-head {
+          display: flex;
+          flex-wrap: wrap;
+          justify-content: space-between;
+          align-items: center;
+          gap: 12px;
+          margin-bottom: 16px;
+        }
+        @media (max-width: 960px) {
+          .suite-layout {
+            flex-direction: column;
+          }
+          .suite-sidebar {
+            width: 100%;
+            height: auto;
+            position: static;
+            padding: 12px 14px;
+            gap: 10px;
+          }
+          .suite-nav-list {
+            flex-direction: row;
+            overflow-x: auto;
+            padding-bottom: 4px;
+          }
+          .suite-nav-btn {
+            width: auto;
+            white-space: nowrap;
+            gap: 8px;
+          }
+          .suite-sidebar-footer {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+          }
+          .suite-main {
+            padding: 16px 14px 40px;
+          }
+        }
+      `}</style>
+
+      {/* CLEAN LEFT SIDEBAR (VYAPAR STYLE) */}
+      <aside className="suite-sidebar">
+        <div>
+          <strong style={{ fontSize: '1.1rem', color: '#ffffff', display: 'block' }}>
+            DEWASI MART
+          </strong>
+          <span style={{ fontSize: '0.74rem', color: '#86efac' }}>
+            {isOwnerUnlocked ? 'Owner Unlocked' : 'Staff Mode'} &bull; Jojawar
+          </span>
+        </div>
+
+        <button
+          type="button"
+          className="btn btn-primary btn-full"
+          style={{ padding: '11px 14px', fontSize: '0.92rem' }}
+          onClick={() => setShowCounterBill(true)}
+        >
+          + Counter POS (New Bill)
+        </button>
+
+        <nav className="suite-nav-list" aria-label="Admin sections">
+          <button
+            type="button"
+            className={`suite-nav-btn ${activeTab === 'orders' ? 'active' : ''}`}
+            onClick={() => {
+              setActiveTab('orders');
+              loadAdminOrders();
+            }}
+          >
+            <span>1. Orders &amp; Bills</span>
+            <span className="suite-nav-pill">{adminOrders.length}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`suite-nav-btn ${activeTab === 'khata' ? 'active' : ''}`}
+            onClick={() => {
+              setActiveTab('khata');
+              loadAdminOrders();
+            }}
+          >
+            <span>2. Khata / Debtors</span>
+            <span className="suite-nav-pill">{formatINR(metrics.totalUdhaar)}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`suite-nav-btn ${activeTab === 'products' ? 'active' : ''}`}
+            onClick={() => setActiveTab('products')}
+          >
+            <span>3. Products</span>
+            <span className="suite-nav-pill">{products.length}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`suite-nav-btn ${activeTab === 'inventory' ? 'active' : ''}`}
+            onClick={() => {
+              setActiveTab('inventory');
+              setStockFilter('all');
+            }}
+          >
+            <span>4. Inventory &amp; Stock</span>
+            {metrics.outOfStock + metrics.lowStock > 0 && (
+              <span className="suite-nav-pill">{metrics.lowStock + metrics.outOfStock}</span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className={`suite-nav-btn ${activeTab === 'cashbook' ? 'active' : ''}`}
+            onClick={() => {
+              setActiveTab('cashbook');
+              loadAdminOrders();
+            }}
+          >
+            <span>5. Cash Book &amp; Purchases</span>
+          </button>
+
+          <button
+            type="button"
+            className={`suite-nav-btn ${activeTab === 'reports' ? 'active' : ''}`}
+            onClick={() =>
+              requireOwnerAuth('View Profit Reports & Balance Sheet', () => {
+                loadAdminOrders();
+                setActiveTab('reports');
+              })
+            }
+          >
+            <span>6. Reports &amp; Balance Sheet</span>
+            {!isOwnerUnlocked && <span className="suite-nav-pill">Lock</span>}
+          </button>
+
+          <button
+            type="button"
+            className="suite-nav-btn"
+            onClick={() => setQrModalData({ amount: '', note: '' })}
+          >
+            <span>7. UPI QR Generator</span>
+          </button>
+        </nav>
+
+        <div
+          className="suite-sidebar-footer"
+          style={{
+            marginTop: 'auto',
+            paddingTop: '14px',
+            borderTop: '1px solid rgba(255,255,255,0.1)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '6px',
+          }}
+        >
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm btn-full"
+            onClick={() => {
+              if (isOwnerUnlocked) {
+                lockOwnerAccess();
+                if (activeTab === 'reports') setActiveTab('orders');
+              } else {
+                requireOwnerAuth('Unlock Owner Mode', () => {});
+              }
+            }}
+          >
+            {isOwnerUnlocked ? 'Lock Owner Access' : 'Unlock Owner Mode'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm btn-full"
+            style={{ color: '#cbd5cf' }}
+            onClick={() => navigate('home')}
+          >
+            View Online Storefront
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm btn-full"
+            style={{ color: '#9ca3af', fontSize: '0.76rem' }}
+            onClick={handleResetCatalog}
+          >
+            Restore Starter Items
+          </button>
+          <button
+            type="button"
+            className="btn btn-danger btn-sm btn-full"
+            onClick={handleLogout}
+          >
+            Sign Out ({adminUser.email.split('@')[0]})
+          </button>
+        </div>
+      </aside>
+
+      {/* MAIN WORKSPACE */}
+      <main className="suite-main">
+        {/* Top 4 KPI Summary Cards */}
+        <div className="admin-stats" style={{ marginTop: 0, marginBottom: '20px' }}>
           <div className="stat-card">
             <span>Today&apos;s Sales ({metrics.todayCount} bills)</span>
             <strong style={{ color: 'var(--green-dark)' }}>{formatINR(metrics.todayRevenue)}</strong>
@@ -685,77 +901,17 @@ export default function AdminDashboard() {
           </div>
         </div>
 
-        {/* Navigation Tabs */}
-        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '12px', marginBottom: '16px' }}>
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className={`btn btn-sm ${activeTab === 'products' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => setActiveTab('products')}
-            >
-              Products ({products.length})
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${activeTab === 'inventory' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => {
-                setActiveTab('inventory');
-                setStockFilter('all');
-              }}
-            >
-              Inventory &amp; Stock Value
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${activeTab === 'orders' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => {
-                setActiveTab('orders');
-                loadAdminOrders();
-              }}
-            >
-              Orders &amp; Billing ({adminOrders.length})
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${activeTab === 'khata' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => {
-                setActiveTab('khata');
-                loadAdminOrders();
-              }}
-            >
-              Khata / Debtors ({formatINR(metrics.totalUdhaar)})
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${activeTab === 'cashbook' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => {
-                setActiveTab('cashbook');
-                loadAdminOrders();
-              }}
-            >
-              Cash Book &amp; Purchases
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${activeTab === 'reports' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() =>
-                requireOwnerAuth('View Profit Reports & Balance Sheet', () => {
-                  loadAdminOrders();
-                  setActiveTab('reports');
-                })
-              }
-            >
-              Reports &amp; Balance Sheet {!isOwnerUnlocked ? '(Locked)' : ''}
-            </button>
+        {/* Clean Single-Row Section Title + Contextual Buttons */}
+        <div className="suite-section-head">
+          <div>
+            <h1 style={{ fontSize: '1.4rem' }}>{currentMeta.title}</h1>
+            <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>{currentMeta.sub}</p>
           </div>
 
           {activeTab === 'products' && (
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               <button type="button" className="btn btn-secondary btn-sm" onClick={handleExportProductsCsv}>
                 Export CSV
-              </button>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={handleResetCatalog}>
-                Restore Default
               </button>
               <button type="button" className="btn btn-primary btn-sm" onClick={handleOpenNew}>
                 + Add Product
@@ -765,28 +921,21 @@ export default function AdminDashboard() {
 
           {activeTab === 'orders' && (
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowCounterBill(true)}>
-                + New Counter POS
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => setQrModalData({ amount: '', note: '' })}
-              >
-                UPI QR
-              </button>
               <button type="button" className="btn btn-secondary btn-sm" onClick={handleExportOrdersCsv}>
-                Export CSV
+                Export Orders CSV
               </button>
               <button type="button" className="btn btn-secondary btn-sm" onClick={loadAdminOrders}>
                 Refresh
+              </button>
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowCounterBill(true)}>
+                + New Counter POS
               </button>
             </div>
           )}
         </div>
 
         {/* Add / Edit Product Form */}
-        {editingForm && (
+        {editingForm && activeTab === 'products' && (
           <div className="card-box" style={{ marginBottom: '22px', borderColor: 'var(--green)' }}>
             <h2 style={{ fontSize: '1.1rem', marginBottom: '14px' }}>
               {isNewProduct ? 'Add New Product' : 'Edit Product'}
@@ -1118,7 +1267,7 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* TAB 1: Product Management */}
+        {/* TAB: PRODUCTS */}
         {activeTab === 'products' && (
           <div className="table-wrap">
             {filteredProducts.length === 0 ? (
@@ -1210,7 +1359,7 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* TAB 2: Inventory Control & 1-Click Stock Value */}
+        {/* TAB: INVENTORY */}
         {activeTab === 'inventory' && (
           <div className="table-wrap">
             {filteredProducts.length === 0 ? (
@@ -1303,7 +1452,7 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* TAB 3: Order Management & Billing */}
+        {/* TAB: ORDERS & BILLING */}
         {activeTab === 'orders' && (
           <>
             <div className="card-box" style={{ padding: '14px 16px', marginBottom: '16px' }}>
@@ -1410,7 +1559,12 @@ export default function AdminDashboard() {
                                 Ret Credit: -{formatINR(o.returnCreditApplied)}
                               </div>
                             )}
-                            {balanceDue > 0 && (
+                            {o.paymentMethod === 'Payment Pending' && (
+                              <div style={{ marginTop: '3px' }}>
+                                <span className="status-pill status-low">Awaiting Pay</span>
+                              </div>
+                            )}
+                            {balanceDue > 0 && o.paymentMethod !== 'Payment Pending' && (
                               <div style={{ marginTop: '3px' }}>
                                 <span className="status-pill status-out">
                                   Due: {formatINR(balanceDue)}
@@ -1448,7 +1602,6 @@ export default function AdminDashboard() {
                                   downloadBillPdf(o);
                                   showToast('PDF downloaded!');
                                 }}
-                                title="Download PDF directly"
                               >
                                 PDF
                               </button>
@@ -1456,7 +1609,6 @@ export default function AdminDashboard() {
                                 type="button"
                                 className="btn btn-secondary btn-sm"
                                 onClick={() => shareBillPdf(o, showToast)}
-                                title="Share PDF to customer on WhatsApp"
                               >
                                 Share
                               </button>
@@ -1464,7 +1616,6 @@ export default function AdminDashboard() {
                                 type="button"
                                 className="btn btn-danger btn-sm"
                                 onClick={() => handleDeleteOrder(o)}
-                                title="Delete bill/order (Requires Owner Password)"
                               >
                                 Del
                               </button>
@@ -1480,7 +1631,7 @@ export default function AdminDashboard() {
           </>
         )}
 
-        {/* TAB 4: Khata / Debtor Ledger */}
+        {/* TAB: KHATA / DEBTOR LEDGER */}
         {activeTab === 'khata' && (
           <KhataTab
             orders={adminOrders}
@@ -1492,7 +1643,7 @@ export default function AdminDashboard() {
           />
         )}
 
-        {/* TAB 5: Cash Book, Day Book, Purchases & Sales Returns */}
+        {/* TAB: CASH BOOK & PURCHASES */}
         {activeTab === 'cashbook' && (
           <CashBookTab
             products={products}
@@ -1512,7 +1663,7 @@ export default function AdminDashboard() {
           />
         )}
 
-        {/* TAB 6: Reports, Profit Charts & Balance Sheet */}
+        {/* TAB: REPORTS & BALANCE SHEET */}
         {activeTab === 'reports' && (
           <ReportsTab
             products={products}
