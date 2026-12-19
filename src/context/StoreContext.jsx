@@ -29,6 +29,17 @@ const EMPTY_PROFILE = {
   pincode: '',
 };
 
+const DEFAULT_ACCOUNTING = {
+  openingCash: 0,
+  openingBank: 0,
+  furnitureAssets: 0,
+  equipmentAssets: 0,
+  otherAssets: 0,
+  bankLoans: 0,
+  otherLiabilities: 0,
+  openingCapital: 0,
+};
+
 export const phoneToAuthEmail = (phone) => `${phone.trim()}@customer.dewasimart.local`;
 export const authEmailToPhone = (email = '') =>
   email.endsWith('@customer.dewasimart.local')
@@ -65,12 +76,12 @@ export function StoreProvider({ children }) {
   const [adminPurchases, setAdminPurchases] = useState([]);
   const [adminReturns, setAdminReturns] = useState([]);
   const [adminExpenses, setAdminExpenses] = useState([]);
+  const [accountingSettings, setAccountingSettings] = useState(DEFAULT_ACCOUNTING);
 
   const [adminUser, setAdminUser] = useState(null);
   const [customerUser, setCustomerUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
 
-  // Owner Security Lock (for Profits, Balance Sheet, Delete, Sales Return)
   const [ownerPasswordSet, setOwnerPasswordSet] = useState(false);
   const [storedOwnerPassword, setStoredOwnerPassword] = useState('');
   const [ownerUnlockedUntil, setOwnerUnlockedUntil] = useState(0);
@@ -129,13 +140,14 @@ export function StoreProvider({ children }) {
 
   const loadAdminSuiteData = async () => {
     try {
-      const [loadedOrders, loadedPurchases, loadedReturns, loadedExpenses, sec] =
+      const [loadedOrders, loadedPurchases, loadedReturns, loadedExpenses, sec, acct] =
         await Promise.all([
           dataService.getOrders(),
           dataService.getPurchases(),
           dataService.getReturns(),
           dataService.getExpenses(),
           dataService.getOwnerSecuritySettings(),
+          dataService.getAccountingSettings(),
         ]);
       setAdminOrders(loadedOrders);
       setAdminPurchases(loadedPurchases);
@@ -147,6 +159,9 @@ export function StoreProvider({ children }) {
       } else {
         setOwnerPasswordSet(false);
         setStoredOwnerPassword('');
+      }
+      if (acct) {
+        setAccountingSettings({ ...DEFAULT_ACCOUNTING, ...acct });
       }
     } catch (err) {
       console.error('Admin suite load error:', err);
@@ -395,7 +410,6 @@ export function StoreProvider({ children }) {
     return newOrder;
   };
 
-  // --- OWNER SECURITY LOCK ACTIONS ---
   const setupOrVerifyOwnerPassword = async (enteredPassword) => {
     const clean = enteredPassword.trim();
     if (clean.length < 4) {
@@ -422,7 +436,12 @@ export function StoreProvider({ children }) {
     showToast('Restricted actions locked');
   };
 
-  // --- ADMIN CRUD ACTIONS ---
+  const saveAccountingSettingsAdmin = async (fields) => {
+    const saved = await dataService.saveAccountingSettings(fields);
+    setAccountingSettings((prev) => ({ ...prev, ...saved }));
+    showToast('Balance Sheet assets, loans & capital saved to cloud!');
+  };
+
   const saveProductAdmin = async (product) => {
     const updated = await dataService.saveProduct(product);
     setProducts(updated);
@@ -531,6 +550,7 @@ export function StoreProvider({ children }) {
     adminPurchases,
     adminReturns,
     adminExpenses,
+    accountingSettings,
     adminUser,
     customerUser,
     authLoading,
@@ -570,6 +590,7 @@ export function StoreProvider({ children }) {
     placeOrder,
     setupOrVerifyOwnerPassword,
     lockOwnerAccess,
+    saveAccountingSettingsAdmin,
     saveProductAdmin,
     deleteProductAdmin,
     updateOrderStatusAdmin,
