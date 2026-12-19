@@ -17,15 +17,39 @@ function escapeHtml(str = '') {
     .replace(/"/g, '&quot;');
 }
 
+function isBankMode(str = '') {
+  const s = String(str).toLowerCase();
+  return s.includes('upi') || s.includes('bank') || s.includes('gpay') || s.includes('phonepe');
+}
+
 export default function BillModal({ order, onClose, onSaveUpdates, showToast }) {
+  const historySum = useMemo(
+    () => (order.paymentHistory || []).reduce((s, p) => s + (Number(p.amount) || 0), 0),
+    [order.paymentHistory]
+  );
+
+  const initialUpfront = useMemo(() => {
+    if (order.cashPaid !== undefined || order.upiPaid !== undefined) {
+      return {
+        pending: order.paidAmount === null || order.paidAmount === undefined || order.paidAmount === '',
+        cash: Number(order.cashPaid || 0),
+        upi: Number(order.upiPaid || 0),
+      };
+    }
+    if (order.paidAmount === null || order.paidAmount === undefined || order.paidAmount === '') {
+      return { pending: true, cash: 0, upi: 0 };
+    }
+    const upfront = Math.max(0, Number(order.paidAmount) - historySum);
+    return isBankMode(order.paymentMethod)
+      ? { pending: false, cash: 0, upi: upfront }
+      : { pending: false, cash: upfront, upi: 0 };
+  }, [order, historySum]);
+
   const [discount, setDiscount] = useState(String(order.discount ?? 0));
   const [deliveryFee, setDeliveryFee] = useState(String(order.deliveryFee ?? 0));
-  const [paymentMethod, setPaymentMethod] = useState(order.paymentMethod || 'Cash');
-  const [paidAmount, setPaidAmount] = useState(
-    order.paidAmount !== undefined && order.paidAmount !== null
-      ? String(order.paidAmount)
-      : String(order.total ?? 0)
-  );
+  const [cashPaid, setCashPaid] = useState(String(initialUpfront.cash));
+  const [upiPaid, setUpiPaid] = useState(String(initialUpfront.upi));
+  const [isPaymentPending, setIsPaymentPending] = useState(initialUpfront.pending);
   const [notes, setNotes] = useState(order.notes || '');
   const [saving, setSaving] = useState(false);
   const [sharing, setSharing] = useState(false);
@@ -36,20 +60,48 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
     const discountNum = Math.max(0, Number(discount) || 0);
     const deliveryNum = Math.max(0, Number(deliveryFee) || 0);
     const total = Math.max(1, subtotal - discountNum + deliveryNum);
-    const paidNum = paidAmount === '' ? null : Math.max(0, Number(paidAmount) || 0);
+
+    const cashNum = Math.max(0, Number(cashPaid) || 0);
+    const upiNum = Math.max(0, Number(upiPaid) || 0);
+    const totalPaid = isPaymentPending ? null : cashNum + upiNum + historySum;
+
+    let derivedMethod = 'Payment Pending';
+    if (!isPaymentPending) {
+      if (cashNum > 0 && upiNum > 0) derivedMethod = 'Cash + UPI';
+      else if (upiNum > 0) derivedMethod = 'UPI / PhonePe / GPay';
+      else if (cashNum > 0 || historySum > 0) derivedMethod = 'Cash';
+      else derivedMethod = 'Udhaar / Credit';
+    }
+
     return {
       ...order,
       subtotal,
       discount: discountNum,
       deliveryFee: deliveryNum,
       total,
-      paymentMethod,
-      paidAmount: paidNum,
+      cashPaid: isPaymentPending ? 0 : cashNum,
+      upiPaid: isPaymentPending ? 0 : upiNum,
+      paidAmount: totalPaid,
+      paymentMethod: derivedMethod,
       notes: notes.trim(),
     };
-  }, [order, discount, deliveryFee, paymentMethod, paidAmount, notes]);
+  }, [order, discount, deliveryFee, cashPaid, upiPaid, isPaymentPending, historySum, notes]);
 
-  const qrDetails = useMemo(() => getOrderQrDetails(liveOrder), [liveOrder]);
+  const returnCredit = Number(liveOrder.returnCreditApplied) || 0;
+  const balanceDue =
+    liveOrder.paidAmount !== null
+      ? Math.max(0, liveOrder.total - liveOrder.paidAmount - returnCredit)
+      : liveOrder.total;
+
+  const qrDetails = useMemo(
+    () =>
+      getOrderQrDetails({
+        ...liveOrder,
+        paidAmount:
+          liveOrder.paidAmount !== null ? liveOrder.paidAmount + returnCredit : null,
+      }),
+    [liveOrder, returnCredit]
+  );
 
   useEffect(() => {
     let active = true;
@@ -63,11 +115,6 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
     };
   }, [qrDetails.upiUrl]);
 
-  const balanceDue =
-    liveOrder.paidAmount !== null
-      ? Math.max(0, liveOrder.total - liveOrder.paidAmount)
-      : 0;
-
   const handleSave = async () => {
     setSaving(true);
     try {
@@ -75,8 +122,10 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
         discount: liveOrder.discount,
         deliveryFee: liveOrder.deliveryFee,
         total: liveOrder.total,
-        paymentMethod: liveOrder.paymentMethod,
+        cashPaid: liveOrder.cashPaid,
+        upiPaid: liveOrder.upiPaid,
         paidAmount: liveOrder.paidAmount,
+        paymentMethod: liveOrder.paymentMethod,
         notes: liveOrder.notes,
       });
     } finally {
@@ -84,17 +133,35 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
     }
   };
 
-  const handleMarkFullPaid = async (mode) => {
-    setPaymentMethod(mode);
-    setPaidAmount(String(liveOrder.total));
+  const handleMarkRemainingPaid = async (mode) => {
+    const curCash = isPaymentPending ? 0 : Math.max(0, Number(cashPaid) || 0);
+    const curUpi = isPaymentPending ? 0 : Math.max(0, Number(upiPaid) || 0);
+    const rem = Math.max(0, liveOrder.total - returnCredit - historySum - curCash - curUpi);
+
+    const nextCash = mode === 'cash' ? curCash + rem : curCash;
+    const nextUpi = mode === 'upi' ? curUpi + rem : curUpi;
+
+    setIsPaymentPending(false);
+    setCashPaid(String(nextCash));
+    setUpiPaid(String(nextUpi));
+
+    const nextMethod =
+      nextCash > 0 && nextUpi > 0
+        ? 'Cash + UPI'
+        : nextUpi > 0
+        ? 'UPI / PhonePe / GPay'
+        : 'Cash';
+
     setSaving(true);
     try {
       await onSaveUpdates(order.id, {
         discount: liveOrder.discount,
         deliveryFee: liveOrder.deliveryFee,
         total: liveOrder.total,
-        paymentMethod: mode,
-        paidAmount: liveOrder.total,
+        cashPaid: nextCash,
+        upiPaid: nextUpi,
+        paidAmount: nextCash + nextUpi + historySum,
+        paymentMethod: nextMethod,
         notes: notes.trim(),
       });
     } finally {
@@ -147,7 +214,7 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
           th { background: #f1f5f2; }
           .bottom { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; }
           .qrbox { display: flex; gap: 10px; align-items: center; margin-top: 12px; padding: 8px; border: 1px solid #15803d; border-radius: 6px; background: #f8faf9; }
-          .totals { text-align: right; font-size: 13px; min-width: 220px; }
+          .totals { text-align: right; font-size: 13px; min-width: 230px; }
           .totals strong { font-size: 17px; color: #15803d; }
           .sig { margin-top: 34px; display: flex; justify-content: space-between; font-size: 12px; border-top: 1px solid #e2e8e4; padding-top: 12px; }
           @media print { .no-print { display: none; } }
@@ -161,7 +228,7 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
             <div style="font-size:12px;color:#5a655f;">Phone / WhatsApp: +91 ${escapeHtml(STORE_CONTACT_PLACEHOLDERS.phone)} | ${escapeHtml(STORE_CONTACT_PLACEHOLDERS.email)}</div>
           </div>
           <div style="text-align:right;font-size:13px;">
-            <strong>RETAIL BILL</strong><br/>
+            <strong>${isPaymentPending ? 'ESTIMATE / BILL' : 'RETAIL BILL'}</strong><br/>
             Bill No: ${escapeHtml(liveOrder.id)}<br/>
             Date: ${escapeHtml(new Date(liveOrder.createdAt).toLocaleString('en-IN'))}
           </div>
@@ -215,8 +282,12 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
             ${liveOrder.discount > 0 ? `<div style="color:#15803d;">Discount: - ${escapeHtml(formatINR(liveOrder.discount))}</div>` : ''}
             <div>Delivery: ${liveOrder.deliveryFee === 0 ? 'FREE' : escapeHtml(formatINR(liveOrder.deliveryFee))}</div>
             <div style="margin-top:6px;"><strong>Total: ${escapeHtml(formatINR(liveOrder.total))}</strong></div>
-            ${liveOrder.paidAmount !== null ? `<div>Paid: ${escapeHtml(formatINR(liveOrder.paidAmount))}</div>` : ''}
-            ${liveOrder.paidAmount !== null ? `<div style="font-weight:bold;color:${balanceDue > 0 ? '#b91c1c' : '#15803d'};">Balance Due: ${escapeHtml(formatINR(balanceDue))}</div>` : ''}
+            ${
+              liveOrder.paidAmount !== null
+                ? `<div>Paid: ${escapeHtml(formatINR(liveOrder.paidAmount))}</div>
+                   <div style="font-weight:bold;color:${balanceDue > 0 ? '#b91c1c' : '#15803d'};">Balance Due: ${escapeHtml(formatINR(balanceDue))}</div>`
+                : `<div style="font-weight:bold;color:#b45309;">Payment: Awaiting Payment</div>`
+            }
           </div>
         </div>
 
@@ -260,7 +331,6 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top Action Bar */}
         <div
           style={{
             display: 'flex',
@@ -313,7 +383,6 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
           </div>
         </div>
 
-        {/* Bill Customer Info */}
         <div
           style={{
             display: 'flex',
@@ -344,7 +413,6 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
           </div>
         </div>
 
-        {/* Items Table */}
         <div className="table-wrap" style={{ marginBottom: '16px' }}>
           <table className="data-table" style={{ minWidth: '500px' }}>
             <thead>
@@ -379,7 +447,6 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
           </table>
         </div>
 
-        {/* Shop Billing Adjustments + Live UPI QR */}
         <div
           style={{
             background: 'var(--surface)',
@@ -390,28 +457,41 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
         >
           <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
             <strong style={{ fontSize: '0.9rem' }}>
-              Shop Billing Adjustments (Auto-Updates UPI QR &amp; PDF)
+              Payment &amp; Billing Adjustments (Split Cash + UPI)
             </strong>
-            {balanceDue > 0 && (
-              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={saving}
-                  onClick={() => handleMarkFullPaid('Cash')}
-                >
-                  Mark Full Paid (Cash)
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  disabled={saving}
-                  onClick={() => handleMarkFullPaid('UPI / PhonePe / GPay')}
-                >
-                  Mark Full Paid (UPI)
-                </button>
-              </div>
-            )}
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+              {balanceDue > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={saving}
+                    onClick={() => handleMarkRemainingPaid('cash')}
+                  >
+                    Mark Paid (Cash)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={saving}
+                    onClick={() => handleMarkRemainingPaid('upi')}
+                  >
+                    Mark Paid (UPI)
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setIsPaymentPending(true);
+                  setCashPaid('0');
+                  setUpiPaid('0');
+                }}
+              >
+                Mark Unpaid / Pending
+              </button>
+            </div>
           </div>
 
           <div className="form-grid">
@@ -436,41 +516,47 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
               />
             </div>
             <div className="form-field">
-              <label>Payment Mode</label>
-              <select
-                className="select-control"
-                value={paymentMethod}
-                onChange={(e) => setPaymentMethod(e.target.value)}
-              >
-                <option value="Cash">Cash</option>
-                <option value="UPI / PhonePe / GPay">UPI / PhonePe / GPay</option>
-                <option value="Cash on Delivery">Cash on Delivery</option>
-                <option value="WhatsApp Order">WhatsApp Order</option>
-                <option value="Udhaar / Credit">Udhaar / Credit</option>
-                <option value="Bank Transfer">Bank Transfer</option>
-              </select>
-            </div>
-            <div className="form-field">
-              <label>Amount Paid (₹)</label>
+              <label>At-Bill Cash Paid (₹)</label>
               <input
                 type="number"
                 min="0"
                 className="input-control"
-                placeholder="Leave blank if unpaid"
-                value={paidAmount}
-                onChange={(e) => setPaidAmount(e.target.value)}
+                value={isPaymentPending ? '0' : cashPaid}
+                onChange={(e) => {
+                  setIsPaymentPending(false);
+                  setCashPaid(e.target.value);
+                }}
+              />
+            </div>
+            <div className="form-field">
+              <label>At-Bill UPI / Bank Paid (₹)</label>
+              <input
+                type="number"
+                min="0"
+                className="input-control"
+                value={isPaymentPending ? '0' : upiPaid}
+                onChange={(e) => {
+                  setIsPaymentPending(false);
+                  setUpiPaid(e.target.value);
+                }}
               />
             </div>
             <div className="form-field full">
               <label>Bill Remarks / Notes (optional)</label>
               <input
                 className="input-control"
-                placeholder="e.g., Material loaded in tempo, Balance due in 7 days"
+                placeholder="e.g., Half cash + half UPI, Balance due next week"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
               />
             </div>
           </div>
+
+          {historySum > 0 && (
+            <div style={{ fontSize: '0.8rem', color: 'var(--green-dark)', marginTop: '8px', fontWeight: 600 }}>
+              + Later Khata Payments Recorded: {formatINR(historySum)}
+            </div>
+          )}
 
           <div
             style={{
@@ -516,7 +602,7 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
                   {formatINR(liveOrder.total)}
                 </strong>
               </div>
-              {liveOrder.paidAmount !== null && (
+              {liveOrder.paidAmount !== null ? (
                 <div
                   style={{
                     fontSize: '0.85rem',
@@ -525,6 +611,10 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
                   }}
                 >
                   Paid: {formatINR(liveOrder.paidAmount)} | Balance Due: {formatINR(balanceDue)}
+                </div>
+              ) : (
+                <div style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--amber)' }}>
+                  Payment Status: Awaiting Customer Payment
                 </div>
               )}
               <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '4px' }}>
