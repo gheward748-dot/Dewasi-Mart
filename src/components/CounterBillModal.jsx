@@ -26,12 +26,6 @@ export default function CounterBillModal({
   const [billItems, setBillItems] = useState([]);
   const [activeRowIdx, setActiveRowIdx] = useState(-1);
 
-  const [customName, setCustomName] = useState('');
-  const [customUnit, setCustomUnit] = useState('1 Piece');
-  const [customPrice, setCustomPrice] = useState('');
-  const [customCost, setCustomCost] = useState('');
-  const [customQty, setCustomQty] = useState('1');
-
   const [billDiscount, setBillDiscount] = useState('0');
   const [deliveryFee, setDeliveryFee] = useState('0');
 
@@ -103,9 +97,10 @@ export default function CounterBillModal({
     searchInputRef.current?.focus();
   };
 
+  // Show ZERO suggestions when search box is empty!
   const matchingCatalog = useMemo(() => {
     const q = itemSearch.trim().toLowerCase();
-    if (!q) return products.slice(0, 6);
+    if (!q) return [];
     return products
       .filter(
         (p) =>
@@ -151,7 +146,6 @@ export default function CounterBillModal({
     searchInputRef.current?.focus();
   };
 
-  // Direct Enter-to-Add for items NOT in catalog -> jumps right to Rate box!
   const addQuickCustomItem = (rawName) => {
     const cleanName = rawName.trim();
     if (!cleanName) return;
@@ -181,39 +175,6 @@ export default function CounterBillModal({
         rateEl.select();
       }
     }, 30);
-  };
-
-  const addCustomItem = () => {
-    setError('');
-    const priceNum = Number(customPrice);
-    const costNum = Math.max(0, Number(customCost) || 0);
-    const qtyNum = Math.max(1, Number(customQty) || 1);
-    if (!customName.trim() || Number.isNaN(priceNum) || priceNum <= 0) {
-      showToast('Enter custom item name and valid selling rate.');
-      return;
-    }
-    setBillItems((prev) => {
-      setActiveRowIdx(prev.length);
-      return [
-        ...prev,
-        {
-          productId: `custom-${Date.now()}`,
-          sku: 'CUSTOM',
-          name: customName.trim(),
-          unit: customUnit.trim() || '1 Unit',
-          price: priceNum,
-          costPrice: costNum,
-          itemDiscount: 0,
-          quantity: qtyNum,
-          isCustom: true,
-        },
-      ];
-    });
-    setCustomName('');
-    setCustomPrice('');
-    setCustomCost('');
-    setCustomQty('1');
-    searchInputRef.current?.focus();
   };
 
   const updateLine = (idx, field, val) => {
@@ -444,7 +405,9 @@ export default function CounterBillModal({
   });
 
   const handleSearchKeyDown = (e) => {
-    if (e.key === 'ArrowDown') {
+    if (e.key === 'Escape') {
+      setItemSearch('');
+    } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (matchingCatalog.length > 0) {
         setHighlightIdx((prev) => (prev + 1) % matchingCatalog.length);
@@ -464,6 +427,8 @@ export default function CounterBillModal({
       }
     }
   };
+
+  const hasSearchQuery = itemSearch.trim().length > 0;
 
   return (
     <div
@@ -566,60 +531,119 @@ export default function CounterBillModal({
       <div className="pos-main-grid">
         {/* LEFT COLUMN */}
         <div className="pos-left-col">
-          <div className="card-box" style={{ padding: '10px 12px' }}>
-            <input
-              ref={searchInputRef}
-              autoFocus
-              className="input-control"
-              style={{ fontSize: '0.95rem', padding: '10px 13px', borderColor: 'var(--green)' }}
-              placeholder="Search item or type any non-catalog item name and press Enter..."
-              value={itemSearch}
-              onChange={(e) => setItemSearch(e.target.value)}
-              onKeyDown={handleSearchKeyDown}
-            />
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px', alignItems: 'center' }}>
-              {matchingCatalog.map((p, idx) => {
-                const isSelected = idx === highlightIdx;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-secondary'}`}
-                    onClick={() => addCatalogItem(p)}
-                    style={{ fontSize: '0.78rem' }}
-                  >
-                    {isSelected ? '↵ ' : '+ '}
-                    {p.name} ({formatINR(p.price)} | Stock: {p.stock})
-                  </button>
-                );
-              })}
+          {/* Search Bar with Floating Dropdown (Only visible while typing!) */}
+          <div style={{ position: 'relative' }}>
+            <div className="card-box" style={{ padding: '10px 12px' }}>
+              <input
+                ref={searchInputRef}
+                autoFocus
+                className="input-control"
+                style={{ fontSize: '0.95rem', padding: '10px 13px', borderColor: 'var(--green)' }}
+                placeholder="Type item name or SKU (press Enter to add — works for non-catalog items too)..."
+                value={itemSearch}
+                onChange={(e) => setItemSearch(e.target.value)}
+                onKeyDown={handleSearchKeyDown}
+              />
+            </div>
 
-              {itemSearch.trim() && (
+            {hasSearchQuery && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: '100%',
+                  left: 0,
+                  right: 0,
+                  marginTop: '4px',
+                  background: '#ffffff',
+                  border: '1px solid var(--green)',
+                  borderRadius: '10px',
+                  boxShadow: 'var(--shadow-lg)',
+                  maxHeight: '280px',
+                  overflowY: 'auto',
+                  zIndex: 40,
+                  padding: '6px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '4px',
+                }}
+              >
+                {matchingCatalog.map((p, idx) => {
+                  const isSelected = idx === highlightIdx;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => addCatalogItem(p)}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '10px',
+                        width: '100%',
+                        padding: '9px 12px',
+                        borderRadius: '7px',
+                        border: 'none',
+                        textAlign: 'left',
+                        background: isSelected ? 'var(--green)' : '#ffffff',
+                        color: isSelected ? '#ffffff' : 'var(--text)',
+                        fontSize: '0.86rem',
+                        fontWeight: isSelected ? 600 : 500,
+                      }}
+                    >
+                      <span>
+                        {isSelected ? '↵ ' : ''}
+                        <strong>{p.name}</strong>{' '}
+                        <span style={{ opacity: 0.8, fontSize: '0.78rem' }}>
+                          ({p.unit} &bull; {p.sku})
+                        </span>
+                      </span>
+                      <span style={{ whiteSpace: 'nowrap', fontSize: '0.84rem', fontWeight: 700 }}>
+                        {formatINR(p.price)} | Stock: {p.stock}
+                      </span>
+                    </button>
+                  );
+                })}
+
                 <button
                   type="button"
-                  className={`btn btn-sm ${matchingCatalog.length === 0 ? 'btn-primary' : 'btn-secondary'}`}
-                  style={
-                    matchingCatalog.length > 0
-                      ? { fontSize: '0.78rem', borderStyle: 'dashed', borderColor: 'var(--green)' }
-                      : { fontSize: '0.82rem' }
-                  }
                   onClick={() => addQuickCustomItem(itemSearch)}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    width: '100%',
+                    padding: '9px 12px',
+                    borderRadius: '7px',
+                    border: matchingCatalog.length > 0 ? '1px dashed var(--green)' : 'none',
+                    textAlign: 'left',
+                    background: matchingCatalog.length === 0 ? 'var(--green)' : 'var(--green-soft)',
+                    color: matchingCatalog.length === 0 ? '#ffffff' : 'var(--green-dark)',
+                    fontSize: '0.86rem',
+                    fontWeight: 700,
+                  }}
                 >
-                  {matchingCatalog.length === 0 ? '↵ Press Enter to add ' : '+ Add Custom '}
-                  &ldquo;{itemSearch.trim()}&rdquo; (Not in list)
+                  <span>
+                    {matchingCatalog.length === 0 ? '↵ Press Enter to add ' : '+ Add Custom Item '}
+                    &ldquo;{itemSearch.trim()}&rdquo;
+                  </span>
+                  <span style={{ fontSize: '0.76rem' }}>Non-catalog item</span>
                 </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
 
+          {/* Bill Items Table (Maximum Vertical Space!) */}
           <div
             className="table-wrap"
-            style={{ flex: 1, minHeight: '220px', overflowY: 'auto', background: '#ffffff' }}
+            style={{ flex: 1, minHeight: '260px', overflowY: 'auto', background: '#ffffff' }}
           >
             {billItems.length === 0 ? (
-              <div style={{ padding: '44px 20px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                <strong style={{ display: 'block', marginBottom: '4px' }}>Ready for Billing</strong>
-                Type any item name above (catalog or non-catalog) and press <strong>Enter</strong>.
+              <div style={{ padding: '56px 20px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                <strong style={{ display: 'block', marginBottom: '6px', fontSize: '1rem' }}>
+                  Ready for Billing
+                </strong>
+                Start typing any item name above (catalog or non-catalog) and press{' '}
+                <strong>Enter</strong>.
               </div>
             ) : (
               <table className="data-table" style={{ minWidth: '660px' }}>
@@ -761,75 +785,8 @@ export default function CounterBillModal({
             )}
           </div>
 
-          <div className="card-box" style={{ padding: '8px 12px' }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
-              <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)' }}>
-                Quick Custom:
-              </span>
-              <input
-                className="input-control"
-                style={{ flex: '2 1 140px', padding: '5px 8px', fontSize: '0.82rem' }}
-                placeholder="Item name (e.g., Nails 2 inch)"
-                value={customName}
-                onChange={(e) => setCustomName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    addCustomItem();
-                  }
-                }}
-              />
-              <input
-                className="input-control"
-                style={{ width: '80px', padding: '5px 8px', fontSize: '0.82rem' }}
-                placeholder="Unit"
-                value={customUnit}
-                onChange={(e) => setCustomUnit(e.target.value)}
-              />
-              <input
-                type="number"
-                className="input-control"
-                style={{ width: '82px', padding: '5px 8px', fontSize: '0.82rem' }}
-                placeholder="Rate ₹"
-                value={customPrice}
-                onChange={(e) => setCustomPrice(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    addCustomItem();
-                  }
-                }}
-              />
-              <input
-                type="number"
-                className="input-control"
-                style={{ width: '76px', padding: '5px 8px', fontSize: '0.82rem' }}
-                placeholder="Cost ₹"
-                value={customCost}
-                onChange={(e) => setCustomCost(e.target.value)}
-              />
-              <input
-                type="number"
-                min="1"
-                className="input-control"
-                style={{ width: '58px', padding: '5px 8px', fontSize: '0.82rem' }}
-                placeholder="Qty"
-                value={customQty}
-                onChange={(e) => setCustomQty(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    addCustomItem();
-                  }
-                }}
-              />
-              <button type="button" className="btn btn-secondary btn-sm" onClick={addCustomItem}>
-                + Add
-              </button>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+          {/* Bottom Shortcut Buttons — Always Visible! */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', flexShrink: 0 }}>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => focusRowInput(qtyRefs)}>
               Qty [F2]
             </button>
@@ -880,7 +837,7 @@ export default function CounterBillModal({
           </div>
         </div>
 
-        {/* RIGHT COLUMN (Compact so Customer Name is always visible without scroll clipping) */}
+        {/* RIGHT COLUMN */}
         <div className="pos-right-col">
           <div className="card-box" style={{ padding: '10px 12px' }}>
             <strong style={{ fontSize: '0.84rem', display: 'block', marginBottom: '6px' }}>
