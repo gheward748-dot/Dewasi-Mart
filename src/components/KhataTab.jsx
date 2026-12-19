@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { STORE_CONTACT_PLACEHOLDERS } from '../data/demoData';
 import { formatINR } from '../context/StoreContext';
+import { downloadLedgerPdf } from '../services/billPdf';
 import { CloseIcon } from './Icons';
 
 export default function KhataTab({
   orders,
+  returns = [],
   onRecordPayments,
   onOpenBill,
   onOpenQr,
@@ -24,6 +26,36 @@ export default function KhataTab({
 
   const customerAccounts = useMemo(() => {
     const map = {};
+
+    const getCustomerKey = (cust) => {
+      const cleanPhone = String(cust?.phone || '').replace(/\D/g, '');
+      const custName = (cust?.name || 'Walk-in Customer').trim();
+      return cleanPhone.length >= 10
+        ? `phone-${cleanPhone.slice(-10)}`
+        : `name-${custName.toLowerCase()}`;
+    };
+
+    const ensureAccount = (cust) => {
+      const cleanPhone = String(cust?.phone || '').replace(/\D/g, '');
+      const custName = (cust?.name || 'Walk-in Customer').trim();
+      const key = getCustomerKey(cust);
+      if (!map[key]) {
+        map[key] = {
+          key,
+          name: custName,
+          phone: cleanPhone.length >= 10 ? cleanPhone.slice(-10) : cust?.phone || '-',
+          village: cust?.village || '',
+          totalBilled: 0,
+          totalPaid: 0,
+          totalReturned: 0,
+          totalDue: 0,
+          bills: [],
+          rawEvents: [],
+        };
+      }
+      return map[key];
+    };
+
     orders.forEach((o) => {
       if (o.status === 'Cancelled') return;
       const hasPaidField =
@@ -32,57 +64,97 @@ export default function KhataTab({
         hasPaidField ||
         o.paymentMethod === 'Udhaar / Credit' ||
         o.source === 'Shop Counter' ||
+        Number(o.returnCreditApplied || 0) > 0 ||
         (o.paymentHistory && o.paymentHistory.length > 0);
       if (!isKhataBill) return;
 
-      const cleanPhone = String(o.customer?.phone || '').replace(/\D/g, '');
-      const custName = (o.customer?.name || 'Walk-in Customer').trim();
-      const key =
-        cleanPhone.length >= 10
-          ? `phone-${cleanPhone.slice(-10)}`
-          : `name-${custName.toLowerCase()}`;
-
-      if (!map[key]) {
-        map[key] = {
-          key,
-          name: custName,
-          phone: cleanPhone.length >= 10 ? cleanPhone.slice(-10) : o.customer?.phone || '-',
-          village: o.customer?.village || '',
-          totalBilled: 0,
-          totalPaid: 0,
-          totalDue: 0,
-          bills: [],
-          payments: [],
-        };
-      }
-
+      const acc = ensureAccount(o.customer);
       const billTotal = Math.max(0, Number(o.total) || 0);
       const billPaid = hasPaidField ? Math.max(0, Number(o.paidAmount) || 0) : 0;
-      const billDue = Math.max(0, billTotal - billPaid);
+      const billReturnCredit = Math.max(0, Number(o.returnCreditApplied) || 0);
+      const billDue = Math.max(0, billTotal - billPaid - billReturnCredit);
 
-      map[key].totalBilled += billTotal;
-      map[key].totalPaid += Math.min(billTotal, billPaid);
-      map[key].totalDue += billDue;
-      map[key].bills.push({
+      acc.totalBilled += billTotal;
+      acc.totalPaid += Math.min(billTotal, billPaid);
+      acc.totalReturned += billReturnCredit;
+      acc.totalDue += billDue;
+      acc.bills.push({
         ...o,
         billTotal,
         billPaid,
+        billReturnCredit,
         billDue,
       });
 
+      // Ledger Debit Entry for the Bill
+      acc.rawEvents.push({
+        date: o.createdAt,
+        ref: o.id,
+        particulars: `${o.source === 'Shop Counter' ? 'Counter Bill' : 'Order'} (${(o.items || []).length} items)`,
+        debit: billTotal,
+        credit: 0,
+      });
+
+      // Separate any upfront payment at billing time from later paymentHistory entries
+      const historySum = (o.paymentHistory || []).reduce(
+        (s, p) => s + (Number(p.amount) || 0),
+        0
+      );
+      const initialPaid = Math.max(0, billPaid - historySum);
+      if (initialPaid > 0) {
+        acc.rawEvents.push({
+          date: o.createdAt,
+          ref: o.id,
+          particulars: `Paid at Billing (${o.paymentMethod || 'Cash'})`,
+          debit: 0,
+          credit: initialPaid,
+        });
+      }
+
       (o.paymentHistory || []).forEach((p) => {
-        map[key].payments.push({ ...p, orderId: o.id });
+        acc.rawEvents.push({
+          date: p.date,
+          ref: o.id,
+          particulars: `Payment Received (${p.method})${p.note ? ' - ' + p.note : ''}`,
+          debit: 0,
+          credit: Number(p.amount) || 0,
+        });
+      });
+    });
+
+    // Include Sales Returns adjusted against Udhaar in Ledger
+    returns.forEach((ret) => {
+      if (ret.refundMode !== 'Adjust against Udhaar') return;
+      const key = getCustomerKey(ret.customer);
+      if (!map[key]) return;
+      map[key].rawEvents.push({
+        date: ret.createdAt,
+        ref: ret.id,
+        particulars: `Sales Return Credit (${ret.orderId || ''})${ret.reason ? ' - ' + ret.reason : ''}`,
+        debit: 0,
+        credit: Number(ret.total) || 0,
       });
     });
 
     return Object.values(map)
-      .map((acc) => ({
-        ...acc,
-        bills: acc.bills.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)),
-        payments: acc.payments.sort((a, b) => new Date(b.date) - new Date(a.date)),
-      }))
+      .map((acc) => {
+        const sortedEvents = [...acc.rawEvents].sort(
+          (a, b) => new Date(a.date) - new Date(b.date)
+        );
+        let running = 0;
+        const ledgerEntries = sortedEvents.map((ev) => {
+          running = Math.max(0, running + ev.debit - ev.credit);
+          return { ...ev, runningBalance: running };
+        });
+
+        return {
+          ...acc,
+          bills: acc.bills.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)),
+          ledgerEntries,
+        };
+      })
       .sort((a, b) => b.totalDue - a.totalDue);
-  }, [orders]);
+  }, [orders, returns]);
 
   const totalMarketUdhaar = useMemo(
     () => customerAccounts.reduce((s, c) => s + c.totalDue, 0),
@@ -104,7 +176,7 @@ export default function KhataTab({
 
   const openReceivePayment = (acc) => {
     setPayModalCustomer(acc);
-    setPayAmount(String(acc.totalDue));
+    setPayAmount(''); // Empty by default so owner types amount manually!
     setPayMethod('Cash');
     setPayNote('');
     setTargetBillId('AUTO');
@@ -120,7 +192,9 @@ export default function KhataTab({
       return;
     }
     if (amt > payModalCustomer.totalDue) {
-      showToast(`Amount cannot exceed customer's total due (${formatINR(payModalCustomer.totalDue)}).`);
+      showToast(
+        `Amount cannot exceed customer's total due (${formatINR(payModalCustomer.totalDue)}).`
+      );
       return;
     }
 
@@ -287,7 +361,7 @@ export default function KhataTab({
             type="text"
             className="input-control"
             style={{ flex: '1 1 240px' }}
-            placeholder="Search customer name, phone, or village in Khata..."
+            placeholder="Search debtor by name, phone, or village..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -296,14 +370,14 @@ export default function KhataTab({
             className={`btn btn-sm ${filterMode === 'due' ? 'btn-primary' : 'btn-secondary'}`}
             onClick={() => setFilterMode('due')}
           >
-            Unpaid Udhaar Only
+            Unpaid Debtors Only
           </button>
           <button
             type="button"
             className={`btn btn-sm ${filterMode === 'all' ? 'btn-primary' : 'btn-secondary'}`}
             onClick={() => setFilterMode('all')}
           >
-            All Khata Customers ({customerAccounts.length})
+            All Parties ({customerAccounts.length})
           </button>
         </div>
         <div
@@ -316,9 +390,9 @@ export default function KhataTab({
             color: 'var(--text-muted)',
           }}
         >
-          <span>Showing {visibleAccounts.length} customer account(s)</span>
+          <span>Showing {visibleAccounts.length} party ledger(s)</span>
           <span>
-            Total Pending Market Udhaar:{' '}
+            Total Market Debtors (Receivables):{' '}
             <strong style={{ color: 'var(--danger)' }}>{formatINR(totalMarketUdhaar)}</strong>
           </span>
         </div>
@@ -352,7 +426,8 @@ export default function KhataTab({
                       {acc.village ? ` • ${acc.village}` : ''} &bull; {acc.bills.length} bill(s)
                     </div>
                     <div style={{ fontSize: '0.8rem', color: 'var(--text-light)', marginTop: '2px' }}>
-                      Total Billed: {formatINR(acc.totalBilled)} | Paid: {formatINR(acc.totalPaid)}
+                      Billed: {formatINR(acc.totalBilled)} | Paid: {formatINR(acc.totalPaid)}
+                      {acc.totalReturned > 0 ? ` | Returns: ${formatINR(acc.totalReturned)}` : ''}
                     </div>
                   </div>
 
@@ -385,7 +460,7 @@ export default function KhataTab({
                             type="button"
                             className="btn btn-secondary btn-sm"
                             onClick={() => onOpenQr(acc.totalDue, `Udhaar ${acc.name}`)}
-                            title="Generate fixed-amount UPI QR for this balance"
+                            title="Fixed-amount UPI QR for this balance"
                           >
                             QR
                           </button>
@@ -395,17 +470,28 @@ export default function KhataTab({
                           className="btn btn-secondary btn-sm"
                           onClick={() => sendWhatsAppReminder(acc)}
                         >
-                          Remind WhatsApp
+                          Remind
                         </button>
                       </>
                     )}
 
                     <button
                       type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        downloadLedgerPdf(acc);
+                        showToast('Party Ledger PDF downloaded!');
+                      }}
+                    >
+                      Ledger PDF
+                    </button>
+
+                    <button
+                      type="button"
                       className="btn btn-ghost btn-sm"
                       onClick={() => setExpandedKey(isOpen ? null : acc.key)}
                     >
-                      {isOpen ? 'Hide Details ▲' : 'View Bills & History ▼'}
+                      {isOpen ? 'Hide Ledger ▲' : 'Party Ledger ▼'}
                     </button>
                   </div>
                 </div>
@@ -418,41 +504,39 @@ export default function KhataTab({
                       borderTop: '1px solid var(--border)',
                     }}
                   >
-                    <strong style={{ fontSize: '0.86rem', display: 'block', marginBottom: '8px' }}>
-                      Customer Bills
+                    <strong style={{ fontSize: '0.88rem', display: 'block', marginBottom: '8px' }}>
+                      Debtor Statement / Ledger (Debit &amp; Credit History)
                     </strong>
-                    <div className="table-wrap" style={{ marginBottom: '12px' }}>
-                      <table className="data-table" style={{ minWidth: '500px' }}>
+                    <div className="table-wrap" style={{ marginBottom: '14px' }}>
+                      <table className="data-table" style={{ minWidth: '580px' }}>
                         <thead>
                           <tr>
-                            <th>Bill ID</th>
                             <th>Date</th>
-                            <th>Total</th>
-                            <th>Paid</th>
-                            <th>Due</th>
-                            <th>Open</th>
+                            <th>Ref No.</th>
+                            <th>Particulars</th>
+                            <th>Debit (Bill)</th>
+                            <th>Credit (Paid/Ret)</th>
+                            <th>Running Balance</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {acc.bills.map((b) => (
-                            <tr key={b.id}>
-                              <td><strong>{b.id}</strong></td>
-                              <td>{new Date(b.createdAt).toLocaleDateString('en-IN')}</td>
-                              <td>{formatINR(b.billTotal)}</td>
-                              <td>{formatINR(b.billPaid)}</td>
+                          {acc.ledgerEntries.map((row, idx) => (
+                            <tr key={`${row.ref}-${idx}`}>
+                              <td>{new Date(row.date).toLocaleDateString('en-IN')}</td>
                               <td>
-                                <span className={`status-pill ${b.billDue > 0 ? 'status-out' : 'status-ok'}`}>
-                                  {formatINR(b.billDue)}
-                                </span>
+                                <strong>{row.ref}</strong>
+                              </td>
+                              <td>{row.particulars}</td>
+                              <td style={{ color: row.debit > 0 ? 'var(--text)' : 'var(--text-light)' }}>
+                                {row.debit > 0 ? formatINR(row.debit) : '-'}
+                              </td>
+                              <td style={{ color: row.credit > 0 ? 'var(--green-dark)' : 'var(--text-light)', fontWeight: row.credit > 0 ? 700 : 400 }}>
+                                {row.credit > 0 ? formatINR(row.credit) : '-'}
                               </td>
                               <td>
-                                <button
-                                  type="button"
-                                  className="btn btn-secondary btn-sm"
-                                  onClick={() => onOpenBill(b.id)}
-                                >
-                                  Bill / PDF
-                                </button>
+                                <span className={`status-pill ${row.runningBalance > 0 ? 'status-out' : 'status-ok'}`}>
+                                  {formatINR(row.runningBalance)} {row.runningBalance > 0 ? 'Dr' : ''}
+                                </span>
                               </td>
                             </tr>
                           ))}
@@ -460,22 +544,21 @@ export default function KhataTab({
                       </table>
                     </div>
 
-                    {acc.payments.length > 0 && (
-                      <>
-                        <strong style={{ fontSize: '0.86rem', display: 'block', marginBottom: '6px' }}>
-                          Recorded Payments History
-                        </strong>
-                        <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-                          {acc.payments.map((p) => (
-                            <li key={p.id}>
-                              <strong>{formatINR(p.amount)}</strong> via {p.method} on{' '}
-                              {new Date(p.date).toLocaleString('en-IN')} (Bill: {p.orderId})
-                              {p.note ? ` — "${p.note}"` : ''}
-                            </li>
-                          ))}
-                        </ul>
-                      </>
-                    )}
+                    <strong style={{ fontSize: '0.84rem', display: 'block', marginBottom: '6px' }}>
+                      Quick Open Bills
+                    </strong>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                      {acc.bills.map((b) => (
+                        <button
+                          key={b.id}
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => onOpenBill(b.id)}
+                        >
+                          {b.id} ({formatINR(b.billTotal)}{b.billDue > 0 ? ` • Due ${formatINR(b.billDue)}` : ' • Paid'})
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
@@ -522,12 +605,23 @@ export default function KhataTab({
 
             <form onSubmit={handleSavePayment} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <div className="form-field">
-                <label>Amount Received (₹) *</label>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label>Amount Received (₹) *</label>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ fontSize: '0.75rem', padding: '2px 6px' }}
+                    onClick={() => setPayAmount(String(payModalCustomer.totalDue))}
+                  >
+                    Fill Full ({formatINR(payModalCustomer.totalDue)})
+                  </button>
+                </div>
                 <input
                   type="number"
                   min="1"
                   max={payModalCustomer.totalDue}
                   className="input-control"
+                  placeholder="Type received amount manually..."
                   value={payAmount}
                   onChange={(e) => setPayAmount(e.target.value)}
                   autoFocus
@@ -569,7 +663,7 @@ export default function KhataTab({
                 <label>Note (optional)</label>
                 <input
                   className="input-control"
-                  placeholder="e.g., Paid at shop counter"
+                  placeholder="e.g., Paid at counter"
                   value={payNote}
                   onChange={(e) => setPayNote(e.target.value)}
                 />
