@@ -27,7 +27,7 @@ export default function ReportsTab({
   expenses,
   showToast,
 }) {
-  const [subReport, setSubReport] = useState('overview'); // overview | billwise | itemwise | partywise | cashflow | balancesheet
+  const [subReport, setSubReport] = useState('overview');
 
   const productCostMap = useMemo(() => {
     const m = {};
@@ -42,7 +42,6 @@ export default function ReportsTab({
     [orders]
   );
 
-  // Returns adjusted per item/bill
   const totalSalesReturns = useMemo(
     () => returns.reduce((s, r) => s + (Number(r.total) || 0), 0),
     [returns]
@@ -63,7 +62,6 @@ export default function ReportsTab({
     [returns, productCostMap]
   );
 
-  // Bill-wise Profit Analysis
   const billWiseRows = useMemo(() => {
     return activeOrders.map((o) => {
       const sale = Number(o.total) || 0;
@@ -88,7 +86,6 @@ export default function ReportsTab({
     });
   }, [activeOrders, productCostMap]);
 
-  // Item-wise Profit Analysis
   const itemWiseRows = useMemo(() => {
     const map = {};
     activeOrders.forEach((o) => {
@@ -131,7 +128,6 @@ export default function ReportsTab({
       .sort((a, b) => b.profit - a.profit);
   }, [activeOrders, returns, productCostMap]);
 
-  // Party-wise Profit Analysis
   const partyWiseRows = useMemo(() => {
     const map = {};
     activeOrders.forEach((o) => {
@@ -163,7 +159,12 @@ export default function ReportsTab({
       map[key].sales += Math.max(0, total - ret);
       map[key].cost += cost;
       map[key].paid += paid;
-      if (hasPaid || o.paymentMethod === 'Udhaar / Credit' || o.source === 'Shop Counter') {
+      if (
+        hasPaid ||
+        o.paymentMethod === 'Udhaar / Credit' ||
+        o.paymentMethod === 'Payment Pending' ||
+        o.source === 'Shop Counter'
+      ) {
         map[key].due += Math.max(0, total - paid - ret);
       }
     });
@@ -176,7 +177,6 @@ export default function ReportsTab({
       .sort((a, b) => b.sales - a.sales);
   }, [activeOrders, productCostMap]);
 
-  // Monthly Sales & Profit Chart Data (Last 6 Active Months)
   const monthlyChartData = useMemo(() => {
     const map = {};
     activeOrders.forEach((o) => {
@@ -199,7 +199,6 @@ export default function ReportsTab({
       .map((m) => ({ ...m, profit: m.sales - m.cost }));
   }, [activeOrders, productCostMap]);
 
-  // Financial & Balance Sheet Summary
   const financials = useMemo(() => {
     const grossSales = activeOrders.reduce((s, o) => s + (Number(o.total) || 0), 0);
     const netSales = Math.max(0, grossSales - totalSalesReturns);
@@ -223,7 +222,6 @@ export default function ReportsTab({
 
     const netProfit = grossProfit - shopExpenses;
 
-    // Stock Valuation
     const stockAtCost = products.reduce(
       (s, p) => s + Math.max(0, Number(p.stock) || 0) * (Number(p.purchasePrice) || 0),
       0
@@ -233,7 +231,6 @@ export default function ReportsTab({
       0
     );
 
-    // Cash & Bank Balances
     const isBank = (str = '') => {
       const s = String(str).toLowerCase();
       return s.includes('upi') || s.includes('bank') || s.includes('gpay') || s.includes('phonepe');
@@ -246,20 +243,38 @@ export default function ReportsTab({
     let returnCashOutflow = 0;
 
     activeOrders.forEach((o) => {
-      const hasPaid = o.paidAmount !== undefined && o.paidAmount !== null && o.paidAmount !== '';
-      const totalPaid = hasPaid ? Math.max(0, Number(o.paidAmount) || 0) : 0;
-      const histSum = (o.paymentHistory || []).reduce((s, p) => s + (Number(p.amount) || 0), 0);
-      const initPaid = Math.max(0, totalPaid - histSum);
-      if (initPaid > 0) {
-        salesCashInflow += initPaid;
-        if (isBank(o.paymentMethod)) bankBalance += initPaid;
-        else cashInHand += initPaid;
+      const hasSplit = o.cashPaid !== undefined || o.upiPaid !== undefined;
+      if (hasSplit) {
+        const cAmt = Math.max(0, Number(o.cashPaid) || 0);
+        const uAmt = Math.max(0, Number(o.upiPaid) || 0);
+        salesCashInflow += cAmt + uAmt;
+        cashInHand += cAmt;
+        bankBalance += uAmt;
+      } else {
+        const hasPaid = o.paidAmount !== undefined && o.paidAmount !== null && o.paidAmount !== '';
+        const totalPaid = hasPaid ? Math.max(0, Number(o.paidAmount) || 0) : 0;
+        const histSum = (o.paymentHistory || []).reduce((s, p) => s + (Number(p.amount) || 0), 0);
+        const initPaid = Math.max(0, totalPaid - histSum);
+        if (initPaid > 0) {
+          salesCashInflow += initPaid;
+          if (isBank(o.paymentMethod)) bankBalance += initPaid;
+          else cashInHand += initPaid;
+        }
       }
+
       (o.paymentHistory || []).forEach((p) => {
-        const amt = Number(p.amount) || 0;
-        salesCashInflow += amt;
-        if (isBank(p.method)) bankBalance += amt;
-        else cashInHand += amt;
+        if (p.cashAmount !== undefined || p.upiAmount !== undefined) {
+          const pc = Math.max(0, Number(p.cashAmount) || 0);
+          const pu = Math.max(0, Number(p.upiAmount) || 0);
+          salesCashInflow += pc + pu;
+          cashInHand += pc;
+          bankBalance += pu;
+        } else {
+          const amt = Number(p.amount) || 0;
+          salesCashInflow += amt;
+          if (isBank(p.method)) bankBalance += amt;
+          else cashInHand += amt;
+        }
       });
     });
 
@@ -303,7 +318,6 @@ export default function ReportsTab({
       }
     });
 
-    // Receivables & Payables
     const receivablesUdhaar = partyWiseRows.reduce((s, r) => s + r.due, 0);
     const payablesSuppliers = purchases.reduce(
       (s, p) => s + Math.max(0, (Number(p.total) || 0) - (Number(p.paidAmount) || 0)),
@@ -340,7 +354,6 @@ export default function ReportsTab({
 
   return (
     <div>
-      {/* Sub-navigation */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '18px' }}>
         {[
           { id: 'overview', label: 'Profit & Monthly Chart' },
@@ -361,7 +374,6 @@ export default function ReportsTab({
         ))}
       </div>
 
-      {/* 1. OVERVIEW + MONTHLY SALES & PROFIT CHART */}
       {subReport === 'overview' && (
         <>
           <div className="admin-stats" style={{ marginTop: 0 }}>
@@ -390,7 +402,7 @@ export default function ReportsTab({
               Monthly Sales vs Profit Chart
             </h3>
             <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '18px' }}>
-              Note: Profit accuracy depends on setting each product&apos;s Purchase Price (Cost) in Product Management.
+              Note: Set Purchase Price (Cost) on your products to calculate exact profit margins.
             </p>
 
             {monthlyChartData.length === 0 ? (
@@ -418,9 +430,7 @@ export default function ReportsTab({
                             height: '12px',
                             background: '#166534',
                             borderRadius: '4px',
-                            transition: 'width 0.3s ease',
                           }}
-                          title={`Sales: ${formatINR(m.sales)}`}
                         />
                         <div
                           style={{
@@ -428,9 +438,7 @@ export default function ReportsTab({
                             height: '10px',
                             background: '#f59e0b',
                             borderRadius: '4px',
-                            transition: 'width 0.3s ease',
                           }}
-                          title={`Gross Profit: ${formatINR(m.profit)}`}
                         />
                       </div>
                     </div>
@@ -452,7 +460,6 @@ export default function ReportsTab({
         </>
       )}
 
-      {/* 2. BILL-WISE PROFIT */}
       {subReport === 'billwise' && (
         <div className="card-box">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
@@ -515,7 +522,6 @@ export default function ReportsTab({
         </div>
       )}
 
-      {/* 3. ITEM-WISE PROFIT */}
       {subReport === 'itemwise' && (
         <div className="card-box">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
@@ -579,7 +585,6 @@ export default function ReportsTab({
         </div>
       )}
 
-      {/* 4. PARTY-WISE PROFIT */}
       {subReport === 'partywise' && (
         <div className="card-box">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
@@ -639,7 +644,6 @@ export default function ReportsTab({
         </div>
       )}
 
-      {/* 5. CASH FLOW & 1-CLICK STOCK VALUATION */}
       {subReport === 'cashflow' && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '16px' }}>
           <div className="card-box">
@@ -712,7 +716,6 @@ export default function ReportsTab({
         </div>
       )}
 
-      {/* 6. BALANCE SHEET SNAPSHOT */}
       {subReport === 'balancesheet' && (
         <div className="card-box">
           <h3 style={{ fontSize: '1.15rem', marginBottom: '4px' }}>
