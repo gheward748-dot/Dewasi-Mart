@@ -72,6 +72,48 @@ export const dataService = {
     return this.getProducts();
   },
 
+  async batchRenameCategory(renames = []) {
+    if (renames.length === 0) return this.getProducts();
+    const snap = await getDocs(collection(db, 'products'));
+    const batch = writeBatch(db);
+    let hasChanges = false;
+
+    snap.docs.forEach((d) => {
+      const data = d.data();
+      const match = renames.find((r) => r.oldName === data.category);
+      if (match) {
+        hasChanges = true;
+        batch.update(doc(db, 'products', d.id), { category: match.newName });
+      }
+    });
+    if (hasChanges) {
+      await batch.commit();
+    }
+    return this.getProducts();
+  },
+
+  async batchRenameSubCategory(subRenames = []) {
+    if (subRenames.length === 0) return this.getProducts();
+    const snap = await getDocs(collection(db, 'products'));
+    const batch = writeBatch(db);
+    let hasChanges = false;
+
+    snap.docs.forEach((d) => {
+      const data = d.data();
+      const match = subRenames.find(
+        (r) => r.parentCategory === data.category && r.oldName === data.subCategory
+      );
+      if (match) {
+        hasChanges = true;
+        batch.update(doc(db, 'products', d.id), { subCategory: match.newName });
+      }
+    });
+    if (hasChanges) {
+      await batch.commit();
+    }
+    return this.getProducts();
+  },
+
   async resetDemoCatalog() {
     const batch = writeBatch(db);
     INITIAL_DEMO_PRODUCTS.forEach((product) => {
