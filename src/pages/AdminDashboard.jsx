@@ -11,6 +11,7 @@ import CashBookTab from '../components/CashBookTab';
 import ReportsTab from '../components/ReportsTab';
 import QrGeneratorModal from '../components/QrGeneratorModal';
 import OwnerLockModal from '../components/OwnerLockModal';
+import PaintCalculatorModal from '../components/PaintCalculatorModal';
 
 const EMPTY_FORM = {
   id: '',
@@ -138,6 +139,7 @@ export default function AdminDashboard() {
   const [activeBillOrderId, setActiveBillOrderId] = useState(null);
   const [showCounterBill, setShowCounterBill] = useState(false);
   const [qrModalData, setQrModalData] = useState(null);
+  const [showPaintCalc, setShowPaintCalc] = useState(false);
 
   const [pendingLockedAction, setPendingLockedAction] = useState(null);
 
@@ -466,6 +468,11 @@ export default function AdminDashboard() {
     }
   };
 
+  const handleSaveCalcCostToProduct = async (product, roundedCost) => {
+    await saveProductAdmin({ ...product, purchasePrice: roundedCost });
+    showToast(`Saved ₹${roundedCost} as purchase cost for ${product.name}`);
+  };
+
   const handleExportProductsCsv = () => {
     downloadCsv(
       'dewasi-mart-products.csv',
@@ -704,7 +711,7 @@ export default function AdminDashboard() {
         }
       `}</style>
 
-      {/* CLEAN LEFT SIDEBAR (VYAPAR STYLE) */}
+      {/* CLEAN LEFT SIDEBAR */}
       <aside className="suite-sidebar">
         <div>
           <strong style={{ fontSize: '1.1rem', color: '#ffffff', display: 'block' }}>
@@ -803,6 +810,14 @@ export default function AdminDashboard() {
             onClick={() => setQrModalData({ amount: '', note: '' })}
           >
             <span>7. UPI QR Generator</span>
+          </button>
+
+          <button
+            type="button"
+            className="suite-nav-btn"
+            onClick={() => setShowPaintCalc(true)}
+          >
+            <span>8. Paint Cost Calculator</span>
           </button>
         </nav>
 
@@ -910,6 +925,9 @@ export default function AdminDashboard() {
 
           {activeTab === 'products' && (
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowPaintCalc(true)}>
+                Paint Cost Calculator
+              </button>
               <button type="button" className="btn btn-secondary btn-sm" onClick={handleExportProductsCsv}>
                 Export CSV
               </button>
@@ -1022,12 +1040,22 @@ export default function AdminDashboard() {
                   />
                 </div>
                 <div className="form-field">
-                  <label>Purchase Price / Cost (INR)</label>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <label>Purchase Price / Cost (INR)</label>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ fontSize: '0.75rem', padding: '2px 6px', color: 'var(--green-dark)' }}
+                      onClick={() => setShowPaintCalc(true)}
+                    >
+                      Paint Calculator
+                    </button>
+                  </div>
                   <input
                     type="number"
                     min="0"
                     className="input-control"
-                    placeholder="Your buying rate (for profit & stock value)"
+                    placeholder="Your buying rate (or use Paint Calculator)"
                     value={editingForm.purchasePrice}
                     onChange={(e) => setEditingForm({ ...editingForm, purchasePrice: e.target.value })}
                   />
@@ -1694,6 +1722,21 @@ export default function AdminDashboard() {
           initialAmount={qrModalData.amount}
           initialNote={qrModalData.note}
           onClose={() => setQrModalData(null)}
+          showToast={showToast}
+        />
+      )}
+
+      {showPaintCalc && (
+        <PaintCalculatorModal
+          products={products}
+          isEditingProduct={Boolean(editingForm)}
+          onUseInProductForm={(roundedCost) => {
+            setEditingForm((prev) => ({ ...prev, purchasePrice: String(roundedCost) }));
+            setShowPaintCalc(false);
+            showToast(`Applied ₹${roundedCost} to Purchase Price`);
+          }}
+          onSaveToProduct={handleSaveCalcCostToProduct}
+          onClose={() => setShowPaintCalc(false)}
           showToast={showToast}
         />
       )}
