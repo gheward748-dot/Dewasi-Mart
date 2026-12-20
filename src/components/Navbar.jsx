@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { CATEGORIES } from '../data/demoData';
 import { useStore } from '../context/StoreContext';
 import { CartIcon, CloseIcon, SearchIcon, UserIcon } from './Icons';
 
 export default function Navbar() {
   const {
+    categoriesList,
     cartCount,
     setCartOpen,
     searchQuery,
@@ -190,7 +190,7 @@ export default function Navbar() {
               >
                 All Products
               </button>
-              {CATEGORIES.map((cat) => (
+              {categoriesList.map((cat) => (
                 <button
                   key={cat.id}
                   type="button"
