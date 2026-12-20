@@ -1,7 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { auth } from '../services/firebase';
-import { CATEGORIES } from '../data/demoData';
+import {
+  CATEGORIES,
+  inferPaintSubCategory,
+  PAINT_SUBCATEGORIES,
+} from '../data/demoData';
 import { formatINR, useStore } from '../context/StoreContext';
 import { downloadBillPdf, shareBillPdf } from '../services/billPdf';
 import BillModal from '../components/BillModal';
@@ -12,12 +16,14 @@ import ReportsTab from '../components/ReportsTab';
 import QrGeneratorModal from '../components/QrGeneratorModal';
 import OwnerLockModal from '../components/OwnerLockModal';
 import PaintCalculatorModal from '../components/PaintCalculatorModal';
+import CategoryMediaModal from '../components/CategoryMediaModal';
 
 const EMPTY_FORM = {
   id: '',
   sku: '',
   name: '',
   category: CATEGORIES[0].name,
+  subCategory: 'Interior',
   unit: '',
   price: '',
   purchasePrice: '',
@@ -89,6 +95,7 @@ function downloadCsv(filename, headers, rows) {
 export default function AdminDashboard() {
   const {
     products,
+    storefrontMedia,
     adminOrders,
     adminPurchases,
     adminReturns,
@@ -102,6 +109,7 @@ export default function AdminDashboard() {
     setupOrVerifyOwnerPassword,
     lockOwnerAccess,
     saveAccountingSettingsAdmin,
+    saveStorefrontMediaAdmin,
     saveProductAdmin,
     deleteProductAdmin,
     updateOrderStatusAdmin,
@@ -140,6 +148,7 @@ export default function AdminDashboard() {
   const [showCounterBill, setShowCounterBill] = useState(false);
   const [qrModalData, setQrModalData] = useState(null);
   const [showPaintCalc, setShowPaintCalc] = useState(false);
+  const [showCatMedia, setShowCatMedia] = useState(false);
 
   const [pendingLockedAction, setPendingLockedAction] = useState(null);
 
@@ -336,6 +345,10 @@ export default function AdminDashboard() {
     setEditingForm({
       ...EMPTY_FORM,
       ...product,
+      subCategory:
+        product.category === 'Paints'
+          ? product.subCategory || inferPaintSubCategory(product)
+          : '',
       imageUrl: product.imageUrl || '',
       price: String(product.price),
       purchasePrice: product.purchasePrice ? String(product.purchasePrice) : '',
@@ -392,6 +405,10 @@ export default function AdminDashboard() {
         ...editingForm,
         name: editingForm.name.trim(),
         unit: editingForm.unit.trim(),
+        subCategory:
+          editingForm.category === 'Paints'
+            ? editingForm.subCategory || inferPaintSubCategory(editingForm)
+            : '',
         imageUrl: editingForm.imageUrl.trim(),
         price: priceNum,
         purchasePrice: purchaseNum,
@@ -422,7 +439,7 @@ export default function AdminDashboard() {
     requireOwnerAuth('Restore Default Starter Items', () => {
       if (
         window.confirm(
-          'Are you sure? This will reset the 20 starter items back to their default prices and stock (your custom added items stay).'
+          'Are you sure? This will reset starter items back to their default prices and stock (your custom added items stay).'
         )
       ) {
         resetCatalogAdmin();
@@ -476,11 +493,12 @@ export default function AdminDashboard() {
   const handleExportProductsCsv = () => {
     downloadCsv(
       'dewasi-mart-products.csv',
-      ['SKU', 'Name', 'Category', 'Unit', 'Purchase Price (INR)', 'Selling Price (INR)', 'MRP (INR)', 'Stock'],
+      ['SKU', 'Name', 'Category', 'Sub-Category', 'Unit', 'Purchase Price (INR)', 'Selling Price (INR)', 'MRP (INR)', 'Stock'],
       filteredProducts.map((p) => [
         p.sku,
         p.name,
         p.category,
+        p.category === 'Paints' ? inferPaintSubCategory(p) : '',
         p.unit,
         p.purchasePrice || 0,
         p.price,
@@ -596,7 +614,7 @@ export default function AdminDashboard() {
   const TAB_TITLES = {
     orders: { title: 'Orders & Billing', sub: 'Manage online orders, counter bills, split payments & PDFs' },
     khata: { title: 'Khata / Debtors Ledger', sub: 'Party-wise credit balances, manual receipts & statements' },
-    products: { title: 'Product Catalog', sub: 'Manage items, purchase costs, selling prices & photos' },
+    products: { title: 'Product Catalog', sub: 'Manage items, paint sub-categories, purchase costs & photos' },
     inventory: { title: 'Inventory & Stock Value', sub: 'Track stock levels, alerts & 1-click stock valuation' },
     cashbook: { title: 'Cash Book, Purchases & Returns', sub: 'Track Cash Drawer, UPI Bank, supplier purchases & returns' },
     reports: { title: 'Reports & Balance Sheet', sub: 'Trading P&L, Balance Sheet, Accounting Ratios & CA PDF Export' },
@@ -819,6 +837,14 @@ export default function AdminDashboard() {
           >
             <span>8. Paint Cost Calculator</span>
           </button>
+
+          <button
+            type="button"
+            className="suite-nav-btn"
+            onClick={() => setShowCatMedia(true)}
+          >
+            <span>9. Category Images</span>
+          </button>
         </nav>
 
         <div
@@ -925,8 +951,11 @@ export default function AdminDashboard() {
 
           {activeTab === 'products' && (
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowCatMedia(true)}>
+                Category Images
+              </button>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowPaintCalc(true)}>
-                Paint Cost Calculator
+                Paint Calculator
               </button>
               <button type="button" className="btn btn-secondary btn-sm" onClick={handleExportProductsCsv}>
                 Export CSV
@@ -1021,7 +1050,13 @@ export default function AdminDashboard() {
                   <select
                     className="select-control"
                     value={editingForm.category}
-                    onChange={(e) => setEditingForm({ ...editingForm, category: e.target.value })}
+                    onChange={(e) =>
+                      setEditingForm({
+                        ...editingForm,
+                        category: e.target.value,
+                        subCategory: e.target.value === 'Paints' ? editingForm.subCategory || 'Interior' : '',
+                      })
+                    }
                   >
                     {CATEGORIES.map((c) => (
                       <option key={c.id} value={c.name}>
@@ -1030,6 +1065,24 @@ export default function AdminDashboard() {
                     ))}
                   </select>
                 </div>
+
+                {editingForm.category === 'Paints' && (
+                  <div className="form-field">
+                    <label>Paint Sub-Category</label>
+                    <select
+                      className="select-control"
+                      value={editingForm.subCategory || 'Interior'}
+                      onChange={(e) => setEditingForm({ ...editingForm, subCategory: e.target.value })}
+                    >
+                      {PAINT_SUBCATEGORIES.map((s) => (
+                        <option key={s.id} value={s.name}>
+                          {s.label} ({s.name})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 <div className="form-field">
                   <label>Pack / Unit *</label>
                   <input
@@ -1087,7 +1140,7 @@ export default function AdminDashboard() {
                     onChange={(e) => setEditingForm({ ...editingForm, stock: e.target.value })}
                   />
                 </div>
-                <div className="form-field full">
+                <div className="form-field">
                   <label>Badge Label (optional)</label>
                   <input
                     className="input-control"
@@ -1346,7 +1399,14 @@ export default function AdminDashboard() {
                           {p.bestseller ? ' • Best Seller' : ''}
                         </div>
                       </td>
-                      <td>{p.category}</td>
+                      <td>
+                        {p.category}
+                        {p.category === 'Paints' && (
+                          <div style={{ fontSize: '0.73rem', color: 'var(--green-dark)' }}>
+                            {inferPaintSubCategory(p)}
+                          </div>
+                        )}
+                      </td>
                       <td>
                         <strong>{formatINR(p.price)}</strong>
                         <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
@@ -1737,6 +1797,15 @@ export default function AdminDashboard() {
           }}
           onSaveToProduct={handleSaveCalcCostToProduct}
           onClose={() => setShowPaintCalc(false)}
+          showToast={showToast}
+        />
+      )}
+
+      {showCatMedia && (
+        <CategoryMediaModal
+          media={storefrontMedia}
+          onSave={saveStorefrontMediaAdmin}
+          onClose={() => setShowCatMedia(false)}
           showToast={showToast}
         />
       )}
