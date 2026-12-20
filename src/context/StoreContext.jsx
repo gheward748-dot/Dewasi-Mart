@@ -8,6 +8,7 @@ import {
 } from 'firebase/auth';
 import { auth, googleProvider } from '../services/firebase';
 import { dataService } from '../services/dataService';
+import { CATEGORIES, PAINT_SUBCATEGORIES } from '../data/demoData';
 
 const StoreContext = createContext(null);
 
@@ -104,6 +105,34 @@ export function StoreProvider({ children }) {
 
   const isOwnerUnlocked = ownerUnlockedUntil > Date.now();
 
+  // Dynamic Categories & Sub-Categories (Cloud-backed with clean fallback)
+  const categoriesList = useMemo(() => {
+    if (Array.isArray(storefrontMedia?.categoryList) && storefrontMedia.categoryList.length > 0) {
+      return storefrontMedia.categoryList;
+    }
+    return CATEGORIES.map((c) => ({
+      id: c.id,
+      name: c.name,
+      imageUrl: storefrontMedia?.categories?.[c.name] || '',
+    }));
+  }, [storefrontMedia]);
+
+  const subCategoriesList = useMemo(() => {
+    if (
+      Array.isArray(storefrontMedia?.subCategoryList) &&
+      storefrontMedia.subCategoryList.length > 0
+    ) {
+      return storefrontMedia.subCategoryList;
+    }
+    return PAINT_SUBCATEGORIES.map((s) => ({
+      id: s.id,
+      name: s.name,
+      label: s.label,
+      parentCategory: 'Paints',
+      imageUrl: storefrontMedia?.subCategories?.[s.name] || '',
+    }));
+  }, [storefrontMedia]);
+
   const showToast = (message) => {
     setToast(message);
   };
@@ -139,6 +168,8 @@ export function StoreProvider({ children }) {
         setStorefrontMedia({
           categories: media.categories || {},
           subCategories: media.subCategories || {},
+          categoryList: media.categoryList || null,
+          subCategoryList: media.subCategoryList || null,
         });
       }
     } catch (err) {
@@ -461,13 +492,40 @@ export function StoreProvider({ children }) {
     showToast('Balance Sheet assets, loans & capital saved to cloud!');
   };
 
-  const saveStorefrontMediaAdmin = async (media) => {
-    const saved = await dataService.saveStorefrontMedia(media);
-    setStorefrontMedia({
-      categories: saved.categories || {},
-      subCategories: saved.subCategories || {},
+  const saveStorefrontMediaAdmin = async ({
+    categoryList,
+    subCategoryList,
+    categoryRenames = [],
+    subCategoryRenames = [],
+  }) => {
+    const categoriesMap = {};
+    categoryList.forEach((c) => {
+      if (c.imageUrl) categoriesMap[c.name] = c.imageUrl;
     });
-    showToast('Category & Sub-category images saved to cloud!');
+    const subCategoriesMap = {};
+    subCategoryList.forEach((s) => {
+      if (s.imageUrl) subCategoriesMap[s.name] = s.imageUrl;
+    });
+
+    const payload = {
+      categoryList,
+      subCategoryList,
+      categories: categoriesMap,
+      subCategories: subCategoriesMap,
+    };
+
+    await dataService.saveStorefrontMedia(payload);
+    setStorefrontMedia(payload);
+
+    let updatedProds = products;
+    if (categoryRenames.length > 0) {
+      updatedProds = await dataService.batchRenameCategory(categoryRenames);
+    }
+    if (subCategoryRenames.length > 0) {
+      updatedProds = await dataService.batchRenameSubCategory(subCategoryRenames);
+    }
+    setProducts(updatedProds);
+    showToast('Categories & images saved to cloud!');
   };
 
   const saveProductAdmin = async (product) => {
@@ -573,6 +631,8 @@ export function StoreProvider({ children }) {
 
   const value = {
     products,
+    categoriesList,
+    subCategoriesList,
     storefrontMedia,
     orders,
     adminOrders,
