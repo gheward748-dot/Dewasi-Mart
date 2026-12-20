@@ -71,6 +71,7 @@ export function StoreProvider({ children }) {
   const initialHash = parseHash();
 
   const [products, setProducts] = useState([]);
+  const [storefrontMedia, setStorefrontMedia] = useState({ categories: {}, subCategories: {} });
   const [orders, setOrders] = useState(() => dataService.loadMyOrders());
   const [adminOrders, setAdminOrders] = useState([]);
   const [adminPurchases, setAdminPurchases] = useState([]);
@@ -96,6 +97,7 @@ export function StoreProvider({ children }) {
   const [route, setRoute] = useState(initialHash.route);
   const [selectedProductId, setSelectedProductId] = useState(initialHash.productId);
   const [selectedCategory, setSelectedCategory] = useState('All');
+  const [selectedSubCategory, setSelectedSubCategory] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [cartOpen, setCartOpen] = useState(false);
   const [lastOrder, setLastOrder] = useState(() => dataService.loadLastOrder());
@@ -128,8 +130,17 @@ export function StoreProvider({ children }) {
     setLoading(true);
     setError('');
     try {
-      const loadedProducts = await dataService.getProducts();
+      const [loadedProducts, media] = await Promise.all([
+        dataService.getProducts(),
+        dataService.getStorefrontMedia(),
+      ]);
       setProducts(loadedProducts);
+      if (media) {
+        setStorefrontMedia({
+          categories: media.categories || {},
+          subCategories: media.subCategories || {},
+        });
+      }
     } catch (err) {
       console.error('Products load error:', err);
       setError(err.message || 'Unable to load store products. Please retry.');
@@ -241,7 +252,15 @@ export function StoreProvider({ children }) {
 
   const navigate = (nextRoute, options = {}) => {
     const nextProdId = options.productId !== undefined ? options.productId : selectedProductId;
-    if (options.category !== undefined) setSelectedCategory(options.category);
+    if (options.category !== undefined) {
+      setSelectedCategory(options.category);
+      if (options.subCategory === undefined) {
+        setSelectedSubCategory('All');
+      }
+    }
+    if (options.subCategory !== undefined) {
+      setSelectedSubCategory(options.subCategory);
+    }
     if (options.productId !== undefined) setSelectedProductId(options.productId);
     if (options.search !== undefined) setSearchQuery(options.search);
 
@@ -442,6 +461,15 @@ export function StoreProvider({ children }) {
     showToast('Balance Sheet assets, loans & capital saved to cloud!');
   };
 
+  const saveStorefrontMediaAdmin = async (media) => {
+    const saved = await dataService.saveStorefrontMedia(media);
+    setStorefrontMedia({
+      categories: saved.categories || {},
+      subCategories: saved.subCategories || {},
+    });
+    showToast('Category & Sub-category images saved to cloud!');
+  };
+
   const saveProductAdmin = async (product) => {
     const updated = await dataService.saveProduct(product);
     setProducts(updated);
@@ -545,6 +573,7 @@ export function StoreProvider({ children }) {
 
   const value = {
     products,
+    storefrontMedia,
     orders,
     adminOrders,
     adminPurchases,
@@ -569,12 +598,14 @@ export function StoreProvider({ children }) {
     route,
     selectedProductId,
     selectedCategory,
+    selectedSubCategory,
     searchQuery,
     cartOpen,
     lastOrder,
     setCartOpen,
     setSearchQuery,
     setSelectedCategory,
+    setSelectedSubCategory,
     navigate,
     loadInitialData,
     loadAdminOrders: loadAdminSuiteData,
@@ -591,6 +622,7 @@ export function StoreProvider({ children }) {
     setupOrVerifyOwnerPassword,
     lockOwnerAccess,
     saveAccountingSettingsAdmin,
+    saveStorefrontMediaAdmin,
     saveProductAdmin,
     deleteProductAdmin,
     updateOrderStatusAdmin,
