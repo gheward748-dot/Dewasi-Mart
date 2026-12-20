@@ -358,6 +358,24 @@ export const dataService = {
     return fields;
   },
 
+  async getStorefrontMedia() {
+    try {
+      const snap = await getDoc(doc(db, 'settings', 'storefront'));
+      return snap.exists() ? snap.data() : { categories: {}, subCategories: {} };
+    } catch {
+      return { categories: {}, subCategories: {} };
+    }
+  },
+
+  async saveStorefrontMedia(media) {
+    await setDoc(
+      doc(db, 'settings', 'storefront'),
+      { ...media, updatedAt: new Date().toISOString() },
+      { merge: true }
+    );
+    return media;
+  },
+
   loadMyOrders() {
     return readStorage(KEYS.MY_ORDERS, []);
   },
