@@ -1,9 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import {
-  CATEGORIES,
-  inferPaintSubCategory,
-  PAINT_SUBCATEGORIES,
-} from '../data/demoData';
+import { inferPaintSubCategory } from '../data/demoData';
 import { useStore } from '../context/StoreContext';
 import { CategoryIcon } from '../components/Icons';
 import ProductCard from '../components/ProductCard';
@@ -11,6 +7,8 @@ import ProductCard from '../components/ProductCard';
 export default function CatalogPage() {
   const {
     products,
+    categoriesList,
+    subCategoriesList,
     storefrontMedia,
     loading,
     selectedCategory,
@@ -23,30 +21,46 @@ export default function CatalogPage() {
 
   const [sortBy, setSortBy] = useState('featured');
 
-  const isPaintsView = selectedCategory === 'Paints';
+  const activeCategoryObj = useMemo(
+    () => categoriesList.find((c) => c.name === selectedCategory) || null,
+    [categoriesList, selectedCategory]
+  );
 
-  const paintSubCounts = useMemo(() => {
+  const activeSubs = useMemo(
+    () => subCategoriesList.filter((s) => s.parentCategory === selectedCategory),
+    [subCategoriesList, selectedCategory]
+  );
+
+  const hasSubSidebar = selectedCategory !== 'All' && activeSubs.length > 0;
+  const isPaintsView = selectedCategory.toLowerCase().includes('paint');
+
+  const subCounts = useMemo(() => {
     const map = {};
-    PAINT_SUBCATEGORIES.forEach((s) => {
+    activeSubs.forEach((s) => {
       map[s.name] = 0;
     });
+    if (!hasSubSidebar) return map;
     products.forEach((p) => {
-      if (p.category === 'Paints') {
-        const sub = inferPaintSubCategory(p);
-        map[sub] = (map[sub] || 0) + 1;
+      if (p.category === selectedCategory) {
+        const sub = p.subCategory || (isPaintsView ? inferPaintSubCategory(p) : '');
+        if (sub) {
+          map[sub] = (map[sub] || 0) + 1;
+        }
       }
     });
     return map;
-  }, [products]);
+  }, [products, activeSubs, hasSubSidebar, selectedCategory, isPaintsView]);
 
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     let list = products.filter((p) => {
       const catMatch = selectedCategory === 'All' || p.category === selectedCategory;
+      const productSub =
+        p.subCategory || (isPaintsView ? inferPaintSubCategory(p) : '');
       const subMatch =
-        !isPaintsView ||
+        !hasSubSidebar ||
         selectedSubCategory === 'All' ||
-        inferPaintSubCategory(p) === selectedSubCategory;
+        productSub === selectedSubCategory;
       const queryMatch =
         !q ||
         p.name.toLowerCase().includes(q) ||
@@ -64,15 +78,26 @@ export default function CatalogPage() {
       list = [...list].sort((a, b) => Number(Boolean(b.featured)) - Number(Boolean(a.featured)));
     }
     return list;
-  }, [products, selectedCategory, selectedSubCategory, isPaintsView, searchQuery, sortBy]);
+  }, [
+    products,
+    selectedCategory,
+    selectedSubCategory,
+    hasSubSidebar,
+    isPaintsView,
+    searchQuery,
+    sortBy,
+  ]);
 
-  const headingTitle = isPaintsView
+  const headingTitle = hasSubSidebar
     ? selectedSubCategory === 'All'
-      ? 'All Paints & Coatings'
-      : PAINT_SUBCATEGORIES.find((s) => s.name === selectedSubCategory)?.label || selectedSubCategory
+      ? `All ${selectedCategory}`
+      : activeSubs.find((s) => s.name === selectedSubCategory)?.label || selectedSubCategory
     : selectedCategory === 'All'
     ? 'All Store Products'
     : selectedCategory;
+
+  const activeCategoryImg =
+    activeCategoryObj?.imageUrl || storefrontMedia?.categories?.[selectedCategory];
 
   return (
     <section className="section" style={{ paddingTop: '24px' }}>
@@ -175,7 +200,7 @@ export default function CatalogPage() {
               }}
             >
               <option value="All">All Categories ({products.length})</option>
-              {CATEGORIES.map((c) => (
+              {categoriesList.map((c) => (
                 <option key={c.id} value={c.name}>
                   {c.name}
                 </option>
@@ -214,36 +239,35 @@ export default function CatalogPage() {
           </div>
         </div>
 
-        <div className={isPaintsView ? 'catalog-split' : undefined}>
-          {/* Left Sub-Category Sidebar (Just Like HomeRun!) */}
-          {isPaintsView && (
-            <aside className="subcat-sidebar" aria-label="Paint sub-categories">
+        <div className={hasSubSidebar ? 'catalog-split' : undefined}>
+          {hasSubSidebar && (
+            <aside className="subcat-sidebar" aria-label="Sub-categories">
               <button
                 type="button"
                 className={`subcat-btn ${selectedSubCategory === 'All' ? 'active' : ''}`}
                 onClick={() => setSelectedSubCategory('All')}
               >
                 <div className="subcat-thumb">
-                  {storefrontMedia?.categories?.Paints ? (
+                  {activeCategoryImg ? (
                     <img
-                      src={storefrontMedia.categories.Paints}
-                      alt="All Paints"
+                      src={activeCategoryImg}
+                      alt={`All ${selectedCategory}`}
                       style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                     />
                   ) : (
-                    <CategoryIcon category="Paints" size={18} />
+                    <CategoryIcon category={selectedCategory} size={18} />
                   )}
                 </div>
                 <div>
-                  <div>All Paints</div>
+                  <div>All {selectedCategory}</div>
                   <div style={{ fontSize: '0.72rem', color: 'var(--text-light)' }}>
-                    {products.filter((p) => p.category === 'Paints').length} items
+                    {products.filter((p) => p.category === selectedCategory).length} items
                   </div>
                 </div>
               </button>
 
-              {PAINT_SUBCATEGORIES.map((sub) => {
-                const subImg = storefrontMedia?.subCategories?.[sub.name];
+              {activeSubs.map((sub) => {
+                const subImg = sub.imageUrl || storefrontMedia?.subCategories?.[sub.name];
                 return (
                   <button
                     key={sub.id}
@@ -255,17 +279,17 @@ export default function CatalogPage() {
                       {subImg ? (
                         <img
                           src={subImg}
-                          alt={sub.label}
+                          alt={sub.label || sub.name}
                           style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                         />
                       ) : (
-                        <CategoryIcon category="Paints" size={18} />
+                        <CategoryIcon category={selectedCategory} size={18} />
                       )}
                     </div>
                     <div>
-                      <div>{sub.label}</div>
+                      <div>{sub.label || sub.name}</div>
                       <div style={{ fontSize: '0.72rem', color: 'var(--text-light)' }}>
-                        {paintSubCounts[sub.name] || 0} items
+                        {subCounts[sub.name] || 0} items
                       </div>
                     </div>
                   </button>
@@ -274,7 +298,6 @@ export default function CatalogPage() {
             </aside>
           )}
 
-          {/* Main Product Grid */}
           <div>
             {loading ? (
               <div className="skeleton-grid">
@@ -304,7 +327,7 @@ export default function CatalogPage() {
               <div
                 className="product-grid"
                 style={
-                  isPaintsView
+                  hasSubSidebar
                     ? { gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))' }
                     : undefined
                 }
