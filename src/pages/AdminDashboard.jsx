@@ -4,7 +4,6 @@ import { auth } from '../services/firebase';
 import {
   CATEGORIES,
   inferPaintSubCategory,
-  PAINT_SUBCATEGORIES,
 } from '../data/demoData';
 import { formatINR, useStore } from '../context/StoreContext';
 import { downloadBillPdf, shareBillPdf } from '../services/billPdf';
@@ -95,7 +94,8 @@ function downloadCsv(filename, headers, rows) {
 export default function AdminDashboard() {
   const {
     products,
-    storefrontMedia,
+    categoriesList,
+    subCategoriesList,
     adminOrders,
     adminPurchases,
     adminReturns,
@@ -212,14 +212,14 @@ export default function AdminDashboard() {
 
   const categoryCounts = useMemo(() => {
     const map = {};
-    CATEGORIES.forEach((c) => {
+    categoriesList.forEach((c) => {
       map[c.name] = 0;
     });
     products.forEach((p) => {
       map[p.category] = (map[p.category] || 0) + 1;
     });
     return map;
-  }, [products]);
+  }, [products, categoriesList]);
 
   const filteredProducts = useMemo(() => {
     const q = prodSearch.trim().toLowerCase();
@@ -304,6 +304,11 @@ export default function AdminDashboard() {
       .slice(0, 4);
   }, [editingForm, isNewProduct, products]);
 
+  const editingCategorySubs = useMemo(() => {
+    if (!editingForm) return [];
+    return subCategoriesList.filter((s) => s.parentCategory === editingForm.category);
+  }, [editingForm, subCategoriesList]);
+
   const handleLogin = async (e) => {
     e.preventDefault();
     setAuthError('');
@@ -332,23 +337,29 @@ export default function AdminDashboard() {
   const handleOpenNew = () => {
     setFormError('');
     setIsNewProduct(true);
+    const defaultCat = categoriesList[0]?.name || CATEGORIES[0].name;
+    const defaultSubs = subCategoriesList.filter((s) => s.parentCategory === defaultCat);
     setEditingForm({
       ...EMPTY_FORM,
       id: `dm-${Date.now()}`,
       sku: `DM-${Math.floor(100 + Math.random() * 900)}`,
+      category: defaultCat,
+      subCategory: defaultSubs[0]?.name || '',
     });
   };
 
   const handleOpenEdit = (product) => {
     setFormError('');
     setIsNewProduct(false);
+    const catSubs = subCategoriesList.filter((s) => s.parentCategory === product.category);
+    const fallbackSub =
+      product.category === 'Paints'
+        ? inferPaintSubCategory(product)
+        : catSubs[0]?.name || '';
     setEditingForm({
       ...EMPTY_FORM,
       ...product,
-      subCategory:
-        product.category === 'Paints'
-          ? product.subCategory || inferPaintSubCategory(product)
-          : '',
+      subCategory: product.subCategory || fallbackSub,
       imageUrl: product.imageUrl || '',
       price: String(product.price),
       purchasePrice: product.purchasePrice ? String(product.purchasePrice) : '',
@@ -399,16 +410,22 @@ export default function AdminDashboard() {
       return;
     }
 
+    const catSubs = subCategoriesList.filter((s) => s.parentCategory === editingForm.category);
+    const resolvedSub =
+      catSubs.length > 0
+        ? editingForm.subCategory ||
+          (editingForm.category === 'Paints'
+            ? inferPaintSubCategory(editingForm)
+            : catSubs[0].name)
+        : '';
+
     setSaving(true);
     try {
       await saveProductAdmin({
         ...editingForm,
         name: editingForm.name.trim(),
         unit: editingForm.unit.trim(),
-        subCategory:
-          editingForm.category === 'Paints'
-            ? editingForm.subCategory || inferPaintSubCategory(editingForm)
-            : '',
+        subCategory: resolvedSub,
         imageUrl: editingForm.imageUrl.trim(),
         price: priceNum,
         purchasePrice: purchaseNum,
@@ -498,7 +515,7 @@ export default function AdminDashboard() {
         p.sku,
         p.name,
         p.category,
-        p.category === 'Paints' ? inferPaintSubCategory(p) : '',
+        p.subCategory || (p.category === 'Paints' ? inferPaintSubCategory(p) : ''),
         p.unit,
         p.purchasePrice || 0,
         p.price,
@@ -729,7 +746,6 @@ export default function AdminDashboard() {
         }
       `}</style>
 
-      {/* CLEAN LEFT SIDEBAR */}
       <aside className="suite-sidebar">
         <div>
           <strong style={{ fontSize: '1.1rem', color: '#ffffff', display: 'block' }}>
@@ -898,7 +914,6 @@ export default function AdminDashboard() {
         </div>
       </aside>
 
-      {/* MAIN WORKSPACE */}
       <main className="suite-main">
         <div className="admin-stats" style={{ marginTop: 0, marginBottom: '20px' }}>
           <div className="stat-card">
@@ -1050,15 +1065,17 @@ export default function AdminDashboard() {
                   <select
                     className="select-control"
                     value={editingForm.category}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextCat = e.target.value;
+                      const nextSubs = subCategoriesList.filter((s) => s.parentCategory === nextCat);
                       setEditingForm({
                         ...editingForm,
-                        category: e.target.value,
-                        subCategory: e.target.value === 'Paints' ? editingForm.subCategory || 'Interior' : '',
-                      })
-                    }
+                        category: nextCat,
+                        subCategory: nextSubs[0]?.name || '',
+                      });
+                    }}
                   >
-                    {CATEGORIES.map((c) => (
+                    {categoriesList.map((c) => (
                       <option key={c.id} value={c.name}>
                         {c.name}
                       </option>
@@ -1066,17 +1083,17 @@ export default function AdminDashboard() {
                   </select>
                 </div>
 
-                {editingForm.category === 'Paints' && (
+                {editingCategorySubs.length > 0 && (
                   <div className="form-field">
-                    <label>Paint Sub-Category</label>
+                    <label>Sub-Category</label>
                     <select
                       className="select-control"
-                      value={editingForm.subCategory || 'Interior'}
+                      value={editingForm.subCategory || editingCategorySubs[0]?.name || ''}
                       onChange={(e) => setEditingForm({ ...editingForm, subCategory: e.target.value })}
                     >
-                      {PAINT_SUBCATEGORIES.map((s) => (
+                      {editingCategorySubs.map((s) => (
                         <option key={s.id} value={s.name}>
-                          {s.label} ({s.name})
+                          {s.label || s.name} ({s.name})
                         </option>
                       ))}
                     </select>
@@ -1289,7 +1306,7 @@ export default function AdminDashboard() {
                 onChange={(e) => setProdCategory(e.target.value)}
               >
                 <option value="All">All Categories ({products.length})</option>
-                {CATEGORIES.map((c) => (
+                {categoriesList.map((c) => (
                   <option key={c.id} value={c.name}>
                     {c.name} ({categoryCounts[c.name] || 0})
                   </option>
@@ -1401,9 +1418,9 @@ export default function AdminDashboard() {
                       </td>
                       <td>
                         {p.category}
-                        {p.category === 'Paints' && (
+                        {(p.subCategory || p.category === 'Paints') && (
                           <div style={{ fontSize: '0.73rem', color: 'var(--green-dark)' }}>
-                            {inferPaintSubCategory(p)}
+                            {p.subCategory || inferPaintSubCategory(p)}
                           </div>
                         )}
                       </td>
@@ -1803,7 +1820,9 @@ export default function AdminDashboard() {
 
       {showCatMedia && (
         <CategoryMediaModal
-          media={storefrontMedia}
+          categoriesList={categoriesList}
+          subCategoriesList={subCategoriesList}
+          products={products}
           onSave={saveStorefrontMediaAdmin}
           onClose={() => setShowCatMedia(false)}
           showToast={showToast}
