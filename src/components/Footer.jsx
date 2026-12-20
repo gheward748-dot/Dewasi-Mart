@@ -1,9 +1,10 @@
 import React from 'react';
-import { CATEGORIES, STORE_CONTACT_PLACEHOLDERS } from '../data/demoData';
+import { STORE_CONTACT_PLACEHOLDERS } from '../data/demoData';
 import { useStore } from '../context/StoreContext';
 
 export default function Footer() {
-  const { navigate } = useStore();
+  const { categoriesList, navigate } = useStore();
+  const splitIdx = Math.ceil(categoriesList.length / 2);
 
   return (
     <footer className="footer" id="contact-section">
@@ -55,7 +56,7 @@ export default function Footer() {
           <div>
             <h4>Shop Categories</h4>
             <ul className="footer-links">
-              {CATEGORIES.slice(0, 4).map((c) => (
+              {categoriesList.slice(0, splitIdx).map((c) => (
                 <li key={c.id}>
                   <button
                     type="button"
@@ -71,7 +72,7 @@ export default function Footer() {
           <div>
             <h4>More Supplies</h4>
             <ul className="footer-links">
-              {CATEGORIES.slice(4).map((c) => (
+              {categoriesList.slice(splitIdx).map((c) => (
                 <li key={c.id}>
                   <button
                     type="button"
