@@ -97,28 +97,68 @@ export default function CounterBillModal({
     searchInputRef.current?.focus();
   };
 
-  // Show ZERO suggestions when search box is empty!
+  // Expand products that have Pack / Size Options into selectable POS options
   const matchingCatalog = useMemo(() => {
     const q = itemSearch.trim().toLowerCase();
     if (!q) return [];
-    return products
-      .filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          (p.sku || '').toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q)
-      )
-      .slice(0, 8);
+    const matched = products.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        (p.sku || '').toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        (Array.isArray(p.variants) &&
+          p.variants.some((v) => (v.unit || '').toLowerCase().includes(q)))
+    );
+
+    const expanded = [];
+    matched.forEach((p) => {
+      const variants = Array.isArray(p.variants)
+        ? p.variants.filter((v) => v && v.unit && Number(v.price) > 0)
+        : [];
+      if (variants.length > 0) {
+        variants.forEach((v) => {
+          expanded.push({
+            ...p,
+            _variant: v,
+            _optionKey: `${p.id}__${v.id}`,
+            _displayUnit: v.unit,
+            _displayPrice: Number(v.price),
+            _displayCost: Number(v.purchasePrice || p.purchasePrice || 0),
+            _displayStock: Number(v.stock ?? p.stock ?? 0),
+          });
+        });
+      } else {
+        expanded.push({
+          ...p,
+          _variant: null,
+          _optionKey: p.id,
+          _displayUnit: p.unit,
+          _displayPrice: Number(p.price),
+          _displayCost: Number(p.purchasePrice || 0),
+          _displayStock: Number(p.stock || 0),
+        });
+      }
+    });
+
+    return expanded.slice(0, 12);
   }, [products, itemSearch]);
 
   useEffect(() => {
     setHighlightIdx(0);
   }, [itemSearch]);
 
-  const addCatalogItem = (product) => {
+  const addCatalogItem = (entry) => {
     setError('');
+    const variant = entry._variant || null;
+    const normVarId = variant ? variant.id : null;
+    const availableVariants = Array.isArray(entry.variants)
+      ? entry.variants.filter((v) => v && v.unit && Number(v.price) > 0)
+      : [];
+
     setBillItems((prev) => {
-      const existingIndex = prev.findIndex((i) => i.productId === product.id);
+      const existingIndex = prev.findIndex(
+        (i) => i.productId === entry.id && (i.variantId || null) === normVarId
+      );
       if (existingIndex !== -1) {
         setActiveRowIdx(existingIndex);
         return prev.map((i, idx) =>
@@ -129,12 +169,16 @@ export default function CounterBillModal({
       return [
         ...prev,
         {
-          productId: product.id,
-          sku: product.sku || '',
-          name: product.name,
-          unit: product.unit,
-          price: Number(product.price),
-          costPrice: Number(product.purchasePrice || 0),
+          productId: entry.id,
+          variantId: normVarId,
+          availableVariants,
+          sku: entry.sku || '',
+          name: entry.name,
+          category: entry.category || '',
+          gstRate: entry.gstRate ?? null,
+          unit: entry._displayUnit || entry.unit,
+          price: Number(entry._displayPrice ?? entry.price),
+          costPrice: Number(entry._displayCost ?? entry.purchasePrice ?? 0),
           itemDiscount: 0,
           quantity: 1,
           isCustom: false,
@@ -146,6 +190,23 @@ export default function CounterBillModal({
     searchInputRef.current?.focus();
   };
 
+  const handleChangeLineVariant = (idx, nextVariantId) => {
+    setBillItems((prev) =>
+      prev.map((item, i) => {
+        if (i !== idx) return item;
+        const chosen = (item.availableVariants || []).find((v) => v.id === nextVariantId);
+        if (!chosen) return item;
+        return {
+          ...item,
+          variantId: chosen.id,
+          unit: chosen.unit,
+          price: Number(chosen.price),
+          costPrice: Number(chosen.purchasePrice || item.costPrice || 0),
+        };
+      })
+    );
+  };
+
   const addQuickCustomItem = (rawName) => {
     const cleanName = rawName.trim();
     if (!cleanName) return;
@@ -155,8 +216,12 @@ export default function CounterBillModal({
       ...prev,
       {
         productId: `custom-${Date.now()}`,
+        variantId: null,
+        availableVariants: [],
         sku: 'CUSTOM',
         name: cleanName,
+        category: '',
+        gstRate: null,
         unit: '1 Piece',
         price: '',
         costPrice: 0,
@@ -312,6 +377,9 @@ export default function CounterBillModal({
         const effectiveUnitRate = Math.max(0, rawRate - itemDisc / qty);
         return {
           productId: i.productId,
+          ...(i.variantId ? { variantId: i.variantId } : {}),
+          ...(i.category ? { category: i.category } : {}),
+          ...(i.gstRate !== null && i.gstRate !== undefined ? { gstRate: i.gstRate } : {}),
           name: i.name,
           unit: i.unit || '1 Piece',
           price: Math.round(effectiveUnitRate * 100) / 100,
@@ -475,7 +543,6 @@ export default function CounterBillModal({
         }
       `}</style>
 
-      {/* Top Full-Screen POS Header */}
       <header
         style={{
           background: '#141816',
@@ -529,9 +596,7 @@ export default function CounterBillModal({
       )}
 
       <div className="pos-main-grid">
-        {/* LEFT COLUMN */}
         <div className="pos-left-col">
-          {/* Search Bar with Floating Dropdown (Only visible while typing!) */}
           <div style={{ position: 'relative' }}>
             <div className="card-box" style={{ padding: '10px 12px' }}>
               <input
@@ -567,13 +632,13 @@ export default function CounterBillModal({
                   gap: '4px',
                 }}
               >
-                {matchingCatalog.map((p, idx) => {
+                {matchingCatalog.map((entry, idx) => {
                   const isSelected = idx === highlightIdx;
                   return (
                     <button
-                      key={p.id}
+                      key={entry._optionKey}
                       type="button"
-                      onClick={() => addCatalogItem(p)}
+                      onClick={() => addCatalogItem(entry)}
                       style={{
                         display: 'flex',
                         justifyContent: 'space-between',
@@ -592,13 +657,13 @@ export default function CounterBillModal({
                     >
                       <span>
                         {isSelected ? '↵ ' : ''}
-                        <strong>{p.name}</strong>{' '}
-                        <span style={{ opacity: 0.8, fontSize: '0.78rem' }}>
-                          ({p.unit} &bull; {p.sku})
+                        <strong>{entry.name}</strong>{' '}
+                        <span style={{ opacity: 0.85, fontSize: '0.78rem' }}>
+                          ({entry._displayUnit} &bull; {entry.sku})
                         </span>
                       </span>
                       <span style={{ whiteSpace: 'nowrap', fontSize: '0.84rem', fontWeight: 700 }}>
-                        {formatINR(p.price)} | Stock: {p.stock}
+                        {formatINR(entry._displayPrice)} | Stock: {entry._displayStock}
                       </span>
                     </button>
                   );
@@ -632,7 +697,6 @@ export default function CounterBillModal({
             )}
           </div>
 
-          {/* Bill Items Table (Maximum Vertical Space!) */}
           <div
             className="table-wrap"
             style={{ flex: 1, minHeight: '260px', overflowY: 'auto', background: '#ffffff' }}
@@ -646,13 +710,13 @@ export default function CounterBillModal({
                 <strong>Enter</strong>.
               </div>
             ) : (
-              <table className="data-table" style={{ minWidth: '660px' }}>
+              <table className="data-table" style={{ minWidth: '680px' }}>
                 <thead>
                   <tr>
                     <th>#</th>
                     <th>Item Name</th>
                     <th>Qty [F2]</th>
-                    <th>Unit</th>
+                    <th>Pack / Unit</th>
                     <th>Rate ₹ [F6]</th>
                     <th>Disc ₹ [F7]</th>
                     <th>Amount</th>
@@ -668,9 +732,11 @@ export default function CounterBillModal({
                       (Number(item.price) || 0) * Math.max(1, Number(item.quantity) || 1) -
                         (Number(item.itemDiscount) || 0)
                     );
+                    const hasVariants =
+                      Array.isArray(item.availableVariants) && item.availableVariants.length > 0;
                     return (
                       <tr
-                        key={`${item.productId}-${idx}`}
+                        key={`${item.productId}-${item.variantId || 'base'}-${idx}`}
                         onClick={() => setActiveRowIdx(idx)}
                         style={isActive ? { background: 'var(--green-soft)' } : undefined}
                       >
@@ -703,18 +769,33 @@ export default function CounterBillModal({
                           />
                         </td>
                         <td>
-                          <input
-                            className="input-control"
-                            style={{ width: '82px', padding: '5px 7px', fontSize: '0.8rem' }}
-                            value={item.unit}
-                            onChange={(e) => updateLine(idx, 'unit', e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                searchInputRef.current?.focus();
-                              }
-                            }}
-                          />
+                          {hasVariants ? (
+                            <select
+                              className="select-control"
+                              style={{ padding: '5px 7px', fontSize: '0.8rem', minWidth: '108px', fontWeight: 600 }}
+                              value={item.variantId || ''}
+                              onChange={(e) => handleChangeLineVariant(idx, e.target.value)}
+                            >
+                              {item.availableVariants.map((v) => (
+                                <option key={v.id} value={v.id}>
+                                  {v.unit} ({formatINR(v.price)})
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              className="input-control"
+                              style={{ width: '82px', padding: '5px 7px', fontSize: '0.8rem' }}
+                              value={item.unit}
+                              onChange={(e) => updateLine(idx, 'unit', e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  searchInputRef.current?.focus();
+                                }
+                              }}
+                            />
+                          )}
                         </td>
                         <td>
                           <input
@@ -785,7 +866,6 @@ export default function CounterBillModal({
             )}
           </div>
 
-          {/* Bottom Shortcut Buttons — Always Visible! */}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', flexShrink: 0 }}>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => focusRowInput(qtyRefs)}>
               Qty [F2]
@@ -837,7 +917,6 @@ export default function CounterBillModal({
           </div>
         </div>
 
-        {/* RIGHT COLUMN */}
         <div className="pos-right-col">
           <div className="card-box" style={{ padding: '10px 12px' }}>
             <strong style={{ fontSize: '0.84rem', display: 'block', marginBottom: '6px' }}>
@@ -1115,7 +1194,6 @@ export default function CounterBillModal({
         </div>
       </div>
 
-      {/* Customer Screen Preview Modal */}
       {showCustomerPreview && (
         <div
           style={{
@@ -1163,7 +1241,7 @@ export default function CounterBillModal({
                 );
                 return (
                   <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 0' }}>
-                    <span>{i.name} &times; {i.quantity}</span>
+                    <span>{i.name} ({i.unit}) &times; {i.quantity}</span>
                     <strong>{formatINR(amt)}</strong>
                   </div>
                 );
