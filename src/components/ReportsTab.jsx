@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import { STORE_CONTACT_PLACEHOLDERS } from '../data/demoData';
 import { formatINR } from '../context/StoreContext';
+import GmroiTab from './GmroiTab';
 
 function csvCell(value = '') {
   return `"${String(value).replace(/"/g, '""')}"`;
@@ -30,15 +31,18 @@ function formatPdfRs(amount) {
 
 export default function ReportsTab({
   products,
+  categoriesList = [],
   orders,
   purchases,
   returns,
   expenses,
+  inventorySnapshots = [],
   accountingSettings = {},
   onSaveAccountingSettings,
+  onBulkSetCategoryGst,
   showToast,
 }) {
-  const [subReport, setSubReport] = useState('overview');
+  const [subReport, setSubReport] = useState('gmroi');
   const [editingAcct, setEditingAcct] = useState(false);
   const [savingAcct, setSavingAcct] = useState(false);
   const [acctForm, setAcctForm] = useState({
@@ -235,7 +239,6 @@ export default function ReportsTab({
       .map((m) => ({ ...m, profit: m.sales - m.cost }));
   }, [activeOrders, productCostMap]);
 
-  // Top Stock Value items (where capital is locked)
   const topStockLockedItems = useMemo(() => {
     return products
       .map((p) => ({
@@ -250,7 +253,6 @@ export default function ReportsTab({
       .slice(0, 5);
   }, [products]);
 
-  // Complete Financial Statements + Accounting Ratios
   const financials = useMemo(() => {
     const grossSales = activeOrders.reduce((s, o) => s + (Number(o.total) || 0), 0);
     const totalDiscountsGiven = activeOrders.reduce(
@@ -274,7 +276,6 @@ export default function ReportsTab({
 
     const totalPurchases = purchases.reduce((s, p) => s + (Number(p.total) || 0), 0);
 
-    // Expense breakdown by category
     const expenseByCategory = {};
     let shopExpenses = 0;
     expenses
@@ -288,7 +289,6 @@ export default function ReportsTab({
 
     const netProfit = grossProfit - shopExpenses;
 
-    // Stock Valuation
     const stockAtCost = products.reduce(
       (s, p) => s + Math.max(0, Number(p.stock) || 0) * (Number(p.purchasePrice) || 0),
       0
@@ -298,7 +298,6 @@ export default function ReportsTab({
       0
     );
 
-    // Opening & Fixed Assets & Loans
     const openingCash = Number(accountingSettings.openingCash) || 0;
     const openingBank = Number(accountingSettings.openingBank) || 0;
     const furnitureAssets = Number(accountingSettings.furnitureAssets) || 0;
@@ -414,7 +413,6 @@ export default function ReportsTab({
     const openingStockAndAdjustment = totalAssets - totalOutsideLiabilities - totalRecordedEquity;
     const totalOwnerEquity = totalRecordedEquity + openingStockAndAdjustment;
 
-    // --- FINANCIAL & RETAIL ACCOUNTING RATIOS ---
     const grossMarginPct = netSales > 0 ? (grossProfit / netSales) * 100 : 0;
     const netMarginPct = netSales > 0 ? (netProfit / netSales) * 100 : 0;
     const expenseRatioPct = netSales > 0 ? (shopExpenses / netSales) * 100 : 0;
@@ -426,7 +424,6 @@ export default function ReportsTab({
       totalCurrentLiabilities > 0 ? quickAssets / totalCurrentLiabilities : null;
     const workingCapital = totalCurrentAssets - totalCurrentLiabilities;
 
-    // Active business span in days (min 30 to avoid distorted new-shop turnover spikes)
     const allDates = activeOrders.map((o) => new Date(o.createdAt).getTime()).filter(Boolean);
     const earliestMs = allDates.length > 0 ? Math.min(...allDates) : Date.now();
     const activeDays = Math.max(30, Math.round((Date.now() - earliestMs) / (1000 * 60 * 60 * 24)));
@@ -479,7 +476,6 @@ export default function ReportsTab({
       totalOutsideLiabilities,
       openingStockAndAdjustment,
       totalOwnerEquity,
-      // Ratios
       grossMarginPct,
       netMarginPct,
       expenseRatioPct,
@@ -578,7 +574,6 @@ export default function ReportsTab({
     doc.line(margin, y, pageW - margin, y);
     y += 20;
 
-    // 1. P&L
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);
     doc.setTextColor(21, 128, 61);
@@ -669,7 +664,6 @@ export default function ReportsTab({
 
   return (
     <div>
-      {/* Sub-navigation + Financial PDF Export */}
       <div
         style={{
           display: 'flex',
@@ -682,6 +676,7 @@ export default function ReportsTab({
       >
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
           {[
+            { id: 'gmroi', label: 'GMROI Insights' },
             { id: 'overview', label: 'P&L & Monthly Chart' },
             { id: 'balancesheet', label: 'Balance Sheet' },
             { id: 'ratios', label: 'Accounting Ratios & Insights' },
@@ -710,7 +705,18 @@ export default function ReportsTab({
         </button>
       </div>
 
-      {/* 1. P&L + MONTHLY CHART */}
+      {subReport === 'gmroi' && (
+        <GmroiTab
+          products={products}
+          categoriesList={categoriesList}
+          orders={orders}
+          returns={returns}
+          inventorySnapshots={inventorySnapshots}
+          onBulkSetCategoryGst={onBulkSetCategoryGst}
+          showToast={showToast}
+        />
+      )}
+
       {subReport === 'overview' && (
         <>
           <div className="admin-stats" style={{ marginTop: 0 }}>
@@ -742,7 +748,6 @@ export default function ReportsTab({
               marginBottom: '16px',
             }}
           >
-            {/* Full Trading & P&L Table */}
             <div className="card-box">
               <h3 style={{ fontSize: '1.1rem', marginBottom: '10px' }}>
                 Trading &amp; Profit &amp; Loss Account (P&amp;L)
@@ -803,7 +808,6 @@ export default function ReportsTab({
               </table>
             </div>
 
-            {/* Monthly Chart */}
             <div className="card-box">
               <h3 style={{ fontSize: '1.1rem', marginBottom: '4px' }}>
                 Monthly Sales vs Gross Profit Chart
@@ -854,7 +858,6 @@ export default function ReportsTab({
         </>
       )}
 
-      {/* 2. COMPLETE SELF-BALANCING BALANCE SHEET + EDITABLE ASSETS/LOANS/CAPITAL */}
       {subReport === 'balancesheet' && (
         <div className="card-box">
           <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: '14px' }}>
@@ -996,7 +999,6 @@ export default function ReportsTab({
           )}
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '20px' }}>
-            {/* LEFT: ASSETS */}
             <div>
               <h4 style={{ fontSize: '0.96rem', marginBottom: '8px', color: 'var(--green-dark)' }}>
                 ASSETS (What Your Shop Owns)
@@ -1049,7 +1051,6 @@ export default function ReportsTab({
               </table>
             </div>
 
-            {/* RIGHT: LIABILITIES & CAPITAL */}
             <div>
               <h4 style={{ fontSize: '0.96rem', marginBottom: '8px', color: 'var(--text)' }}>
                 LIABILITIES &amp; OWNER&apos;S CAPITAL
@@ -1113,7 +1114,6 @@ export default function ReportsTab({
         </div>
       )}
 
-      {/* 3. DEEP ACCOUNTING RATIOS & BUSINESS INSIGHTS */}
       {subReport === 'ratios' && (
         <div>
           <div className="admin-stats" style={{ marginTop: 0 }}>
@@ -1284,7 +1284,6 @@ export default function ReportsTab({
         </div>
       )}
 
-      {/* 4. BILL-WISE PROFIT */}
       {subReport === 'billwise' && (
         <div className="card-box">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
@@ -1347,7 +1346,6 @@ export default function ReportsTab({
         </div>
       )}
 
-      {/* 5. ITEM-WISE PROFIT */}
       {subReport === 'itemwise' && (
         <div className="card-box">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
@@ -1411,7 +1409,6 @@ export default function ReportsTab({
         </div>
       )}
 
-      {/* 6. PARTY-WISE PROFIT */}
       {subReport === 'partywise' && (
         <div className="card-box">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
@@ -1471,7 +1468,6 @@ export default function ReportsTab({
         </div>
       )}
 
-      {/* 7. CASH FLOW & 1-CLICK STOCK VALUATION */}
       {subReport === 'cashflow' && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '16px' }}>
           <div className="card-box">
