@@ -74,14 +74,7 @@ export default function Navbar() {
               <img
                 src="./icon-192.png"
                 alt="DEWASI MART"
-                width={40}
-                height={40}
-                style={{
-                  borderRadius: '10px',
-                  objectFit: 'cover',
-                  flexShrink: 0,
-                  display: 'block',
-                }}
+                className="brand-logo"
               />
               <div className="brand-text-wrap">
                 <span className="brand-name">DEWASI MART</span>
@@ -171,6 +164,16 @@ export default function Navbar() {
                 onChange={(e) => setSearchQuery(e.target.value)}
                 aria-label="Search products mobile"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="search-clear"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
+                >
+                  <CloseIcon size={15} />
+                </button>
+              )}
               <button type="submit" className="btn btn-primary btn-sm" aria-label="Search">
                 <SearchIcon size={15} />
               </button>
