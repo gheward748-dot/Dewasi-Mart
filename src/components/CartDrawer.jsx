@@ -77,8 +77,8 @@ export default function CartDrawer() {
                   : `Add ${formatINR(remainingForFreeDelivery)} more for free local delivery.`}
               </div>
 
-              {cartItemsDetailed.map(({ product, quantity, lineTotal }) => (
-                <div className="cart-item" key={product.id}>
+              {cartItemsDetailed.map(({ cartKey, variantId, product, quantity, lineTotal }) => (
+                <div className="cart-item" key={cartKey}>
                   <div className="cart-item-img">
                     <ProductArtwork product={product} size={50} />
                   </div>
@@ -89,7 +89,7 @@ export default function CartDrawer() {
                       </strong>
                       <button
                         type="button"
-                        onClick={() => removeFromCart(product.id)}
+                        onClick={() => removeFromCart(product.id, variantId)}
                         style={{
                           background: 'none',
                           border: 'none',
@@ -117,7 +117,7 @@ export default function CartDrawer() {
                       <div className="qty-stepper" style={{ width: '110px' }}>
                         <button
                           type="button"
-                          onClick={() => updateCartQty(product.id, quantity - 1)}
+                          onClick={() => updateCartQty(product.id, quantity - 1, variantId)}
                           style={{ padding: '4px 10px' }}
                         >
                           -
@@ -125,7 +125,7 @@ export default function CartDrawer() {
                         <span style={{ fontSize: '0.82rem' }}>{quantity}</span>
                         <button
                           type="button"
-                          onClick={() => updateCartQty(product.id, quantity + 1)}
+                          onClick={() => updateCartQty(product.id, quantity + 1, variantId)}
                           style={{ padding: '4px 10px' }}
                         >
                           +
