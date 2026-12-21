@@ -100,7 +100,7 @@ export default function CatalogPage() {
     activeCategoryObj?.imageUrl || storefrontMedia?.categories?.[selectedCategory];
 
   return (
-    <section className="section" style={{ paddingTop: '24px' }}>
+    <section className="section" style={{ paddingTop: '20px' }}>
       <style>{`
         .catalog-split {
           display: grid;
@@ -154,12 +154,14 @@ export default function CatalogPage() {
         @media (max-width: 820px) {
           .catalog-split {
             grid-template-columns: 1fr;
+            gap: 14px;
           }
           .subcat-sidebar {
             position: static;
             display: flex;
             overflow-x: auto;
             border-radius: 10px;
+            -webkit-overflow-scrolling: touch;
           }
           .subcat-btn {
             width: auto;
@@ -176,7 +178,7 @@ export default function CatalogPage() {
       `}</style>
 
       <div className="container">
-        <div className="section-header" style={{ marginBottom: '14px' }}>
+        <div className="section-header" style={{ marginBottom: '12px' }}>
           <div>
             <h1 className="section-title">{headingTitle}</h1>
             {searchQuery && (
@@ -186,7 +188,7 @@ export default function CatalogPage() {
         </div>
 
         <div className="catalog-toolbar">
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
             <label htmlFor="cat-select" style={{ fontSize: '0.84rem', fontWeight: 600 }}>
               Category:
             </label>
@@ -223,7 +225,7 @@ export default function CatalogPage() {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <span style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+            <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
               {filteredProducts.length} product(s)
             </span>
             <select
@@ -324,14 +326,7 @@ export default function CatalogPage() {
                 </button>
               </div>
             ) : (
-              <div
-                className="product-grid"
-                style={
-                  hasSubSidebar
-                    ? { gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))' }
-                    : undefined
-                }
-              >
+              <div className={hasSubSidebar ? 'product-grid-narrow' : 'product-grid'}>
                 {filteredProducts.map((product) => (
                   <ProductCard key={product.id} product={product} />
                 ))}
