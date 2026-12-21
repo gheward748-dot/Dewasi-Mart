@@ -78,6 +78,7 @@ export function StoreProvider({ children }) {
   const [adminPurchases, setAdminPurchases] = useState([]);
   const [adminReturns, setAdminReturns] = useState([]);
   const [adminExpenses, setAdminExpenses] = useState([]);
+  const [inventorySnapshots, setInventorySnapshots] = useState([]);
   const [accountingSettings, setAccountingSettings] = useState(DEFAULT_ACCOUNTING);
 
   const [adminUser, setAdminUser] = useState(null);
@@ -181,7 +182,7 @@ export function StoreProvider({ children }) {
 
   const loadAdminSuiteData = async () => {
     try {
-      const [loadedOrders, loadedPurchases, loadedReturns, loadedExpenses, sec, acct] =
+      const [loadedOrders, loadedPurchases, loadedReturns, loadedExpenses, sec, acct, latestProds] =
         await Promise.all([
           dataService.getOrders(),
           dataService.getPurchases(),
@@ -189,11 +190,17 @@ export function StoreProvider({ children }) {
           dataService.getExpenses(),
           dataService.getOwnerSecuritySettings(),
           dataService.getAccountingSettings(),
+          dataService.getProducts(),
         ]);
       setAdminOrders(loadedOrders);
       setAdminPurchases(loadedPurchases);
       setAdminReturns(loadedReturns);
       setAdminExpenses(loadedExpenses);
+      setProducts(latestProds);
+
+      const snaps = await dataService.saveTodayInventorySnapshot(latestProds);
+      setInventorySnapshots(snaps);
+
       if (sec?.ownerPassword) {
         setOwnerPasswordSet(true);
         setStoredOwnerPassword(sec.ownerPassword);
@@ -260,6 +267,7 @@ export function StoreProvider({ children }) {
           setAdminPurchases([]);
           setAdminReturns([]);
           setAdminExpenses([]);
+          setInventorySnapshots([]);
           setOwnerUnlockedUntil(0);
         }
       } else {
@@ -267,6 +275,7 @@ export function StoreProvider({ children }) {
         setAdminPurchases([]);
         setAdminReturns([]);
         setAdminExpenses([]);
+        setInventorySnapshots([]);
         setOwnerUnlockedUntil(0);
         setOrders(dataService.loadMyOrders());
         setCustomerProfile(dataService.loadCustomerProfile());
@@ -585,9 +594,19 @@ export function StoreProvider({ children }) {
     showToast('Categories & images saved to cloud!');
   };
 
+  const bulkSetCategoryGstAdmin = async (categoryName, gstRate) => {
+    const updated = await dataService.bulkUpdateCategoryGst(categoryName, gstRate);
+    setProducts(updated);
+    const snaps = await dataService.saveTodayInventorySnapshot(updated);
+    setInventorySnapshots(snaps);
+    showToast(`Applied ${gstRate}% GST tag to ${categoryName}`);
+  };
+
   const saveProductAdmin = async (product) => {
     const updated = await dataService.saveProduct(product);
     setProducts(updated);
+    const snaps = await dataService.saveTodayInventorySnapshot(updated);
+    setInventorySnapshots(snaps);
     showToast('Product saved to cloud');
   };
 
@@ -621,6 +640,8 @@ export function StoreProvider({ children }) {
       await dataService.createCounterBill(billPayload, deductStock);
     setAdminOrders(updatedOrders);
     setProducts(updatedProducts);
+    const snaps = await dataService.saveTodayInventorySnapshot(updatedProducts);
+    setInventorySnapshots(snaps);
     showToast(`Counter bill ${newOrder.id} saved!`);
     return newOrder;
   };
@@ -636,6 +657,8 @@ export function StoreProvider({ children }) {
       await dataService.createPurchase(purchasePayload, addStock);
     setAdminPurchases(purchases);
     setProducts(updatedProducts);
+    const snaps = await dataService.saveTodayInventorySnapshot(updatedProducts);
+    setInventorySnapshots(snaps);
     showToast(`Purchase ${newPurchase.id} saved & stock updated!`);
     return newPurchase;
   };
@@ -658,6 +681,8 @@ export function StoreProvider({ children }) {
     setAdminReturns(returns);
     setAdminOrders(updatedOrders);
     setProducts(updatedProducts);
+    const snaps = await dataService.saveTodayInventorySnapshot(updatedProducts);
+    setInventorySnapshots(snaps);
     showToast(`Sales Return ${newReturn.id} recorded!`);
     return newReturn;
   };
@@ -696,6 +721,7 @@ export function StoreProvider({ children }) {
     adminPurchases,
     adminReturns,
     adminExpenses,
+    inventorySnapshots,
     accountingSettings,
     adminUser,
     customerUser,
@@ -740,6 +766,7 @@ export function StoreProvider({ children }) {
     lockOwnerAccess,
     saveAccountingSettingsAdmin,
     saveStorefrontMediaAdmin,
+    bulkSetCategoryGstAdmin,
     saveProductAdmin,
     deleteProductAdmin,
     updateOrderStatusAdmin,
