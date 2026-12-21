@@ -105,7 +105,6 @@ export function StoreProvider({ children }) {
 
   const isOwnerUnlocked = ownerUnlockedUntil > Date.now();
 
-  // Dynamic Categories & Sub-Categories (Cloud-backed with clean fallback)
   const categoriesList = useMemo(() => {
     if (Array.isArray(storefrontMedia?.categoryList) && storefrontMedia.categoryList.length > 0) {
       return storefrontMedia.categoryList;
@@ -308,10 +307,35 @@ export function StoreProvider({ children }) {
       .map((item) => {
         const product = products.find((p) => p.id === item.productId);
         if (!product) return null;
+        const variant =
+          item.variantId && Array.isArray(product.variants)
+            ? product.variants.find((v) => v.id === item.variantId) || null
+            : null;
+        const effectivePrice = variant ? Number(variant.price) : Number(product.price);
+        const effectiveUnit = variant ? variant.unit : product.unit;
+        const effectiveCost = variant
+          ? Number(variant.purchasePrice || product.purchasePrice || 0)
+          : Number(product.purchasePrice || 0);
+        const effectiveStock = variant
+          ? Number(variant.stock ?? product.stock ?? 0)
+          : Number(product.stock ?? 0);
+        const resolvedProduct = variant
+          ? {
+              ...product,
+              price: effectivePrice,
+              mrp: Number(variant.mrp) || effectivePrice,
+              unit: effectiveUnit,
+              purchasePrice: effectiveCost,
+              stock: effectiveStock,
+            }
+          : product;
+
         return {
           ...item,
-          product,
-          lineTotal: product.price * item.quantity,
+          variantId: variant ? variant.id : null,
+          cartKey: variant ? `${product.id}__${variant.id}` : product.id,
+          product: resolvedProduct,
+          lineTotal: effectivePrice * item.quantity,
         };
       })
       .filter(Boolean);
@@ -332,49 +356,80 @@ export function StoreProvider({ children }) {
 
   const cartTotal = cartSubtotal + deliveryFee;
 
-  const addToCart = (productId, qty = 1) => {
+  const addToCart = (productId, qty = 1, variantId = null) => {
     const product = products.find((p) => p.id === productId);
     if (!product) return;
 
-    const hasStockCap = Number(product.stock) > 0;
+    const variant =
+      variantId && Array.isArray(product.variants)
+        ? product.variants.find((v) => v.id === variantId) || null
+        : null;
+    const stockVal = variant ? Number(variant.stock ?? product.stock ?? 0) : Number(product.stock ?? 0);
+    const hasStockCap = stockVal > 0;
+    const normVarId = variant ? variant.id : null;
+    const labelSuffix = variant ? ` (${variant.unit})` : '';
 
     setCart((prev) => {
-      const existing = prev.find((i) => i.productId === productId);
+      const existing = prev.find(
+        (i) => i.productId === productId && (i.variantId || null) === normVarId
+      );
       if (existing) {
         const rawNext = existing.quantity + qty;
-        const nextQty = hasStockCap ? Math.min(Number(product.stock), rawNext) : rawNext;
+        const nextQty = hasStockCap ? Math.min(stockVal, rawNext) : rawNext;
         if (nextQty === existing.quantity) {
-          showToast(`Maximum available quantity (${product.stock}) reached.`);
+          showToast(`Maximum available quantity (${stockVal}) reached.`);
           return prev;
         }
-        showToast(`Updated quantity for ${product.name}`);
-        return prev.map((i) => (i.productId === productId ? { ...i, quantity: nextQty } : i));
+        showToast(`Updated quantity for ${product.name}${labelSuffix}`);
+        return prev.map((i) =>
+          i.productId === productId && (i.variantId || null) === normVarId
+            ? { ...i, quantity: nextQty }
+            : i
+        );
       }
-      showToast(`Added ${product.name} to cart`);
-      const initialQty = hasStockCap ? Math.min(Number(product.stock), qty) : qty;
-      return [...prev, { productId, quantity: initialQty }];
+      showToast(`Added ${product.name}${labelSuffix} to cart`);
+      const initialQty = hasStockCap ? Math.min(stockVal, qty) : qty;
+      return [
+        ...prev,
+        { productId, ...(normVarId ? { variantId: normVarId } : {}), quantity: initialQty },
+      ];
     });
   };
 
-  const updateCartQty = (productId, nextQty) => {
+  const updateCartQty = (productId, nextQty, variantId = null) => {
     const product = products.find((p) => p.id === productId);
     if (!product) return;
+    const normVarId = variantId || null;
+
     if (nextQty <= 0) {
-      removeFromCart(productId);
+      removeFromCart(productId, normVarId);
       return;
     }
-    const hasStockCap = Number(product.stock) > 0;
-    const clamped = hasStockCap ? Math.min(Number(product.stock), nextQty) : nextQty;
-    if (hasStockCap && nextQty > Number(product.stock)) {
-      showToast(`Only ${product.stock} unit(s) available in stock.`);
+
+    const variant =
+      normVarId && Array.isArray(product.variants)
+        ? product.variants.find((v) => v.id === normVarId) || null
+        : null;
+    const stockVal = variant ? Number(variant.stock ?? product.stock ?? 0) : Number(product.stock ?? 0);
+    const hasStockCap = stockVal > 0;
+    const clamped = hasStockCap ? Math.min(stockVal, nextQty) : nextQty;
+    if (hasStockCap && nextQty > stockVal) {
+      showToast(`Only ${stockVal} unit(s) available in stock.`);
     }
     setCart((prev) =>
-      prev.map((i) => (i.productId === productId ? { ...i, quantity: clamped } : i))
+      prev.map((i) =>
+        i.productId === productId && (i.variantId || null) === normVarId
+          ? { ...i, quantity: clamped }
+          : i
+      )
     );
   };
 
-  const removeFromCart = (productId) => {
-    setCart((prev) => prev.filter((i) => i.productId !== productId));
+  const removeFromCart = (productId, variantId = null) => {
+    const normVarId = variantId || null;
+    setCart((prev) =>
+      prev.filter((i) => !(i.productId === productId && (i.variantId || null) === normVarId))
+    );
     showToast('Removed item from cart');
   };
 
@@ -425,6 +480,7 @@ export function StoreProvider({ children }) {
   const placeOrder = async ({ customer, paymentMethod }) => {
     const items = cartItemsDetailed.map((item) => ({
       productId: item.product.id,
+      ...(item.variantId ? { variantId: item.variantId } : {}),
       name: item.product.name,
       unit: item.product.unit,
       price: item.product.price,
