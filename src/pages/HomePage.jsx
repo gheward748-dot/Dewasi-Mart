@@ -1,7 +1,9 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { useStore } from '../context/StoreContext';
+import { groupCatalogProducts } from '../utils/productGroups';
 import { CategoryIcon } from '../components/Icons';
 import ProductCard from '../components/ProductCard';
+import ProductOptionsModal from '../components/ProductOptionsModal';
 
 export default function HomePage() {
   const {
@@ -15,11 +17,16 @@ export default function HomePage() {
     navigate,
   } = useStore();
 
-  const inStockFirst = [
-    ...products.filter((p) => Number(p.stock) > 0 && p.featured),
-    ...products.filter((p) => Number(p.stock) > 0 && !p.featured),
-    ...products.filter((p) => Number(p.stock) <= 0),
-  ];
+  const [activeOptionsGroup, setActiveOptionsGroup] = useState(null);
+
+  const inStockFirst = useMemo(
+    () => [
+      ...products.filter((p) => Number(p.stock) > 0 && p.featured),
+      ...products.filter((p) => Number(p.stock) > 0 && !p.featured),
+      ...products.filter((p) => Number(p.stock) <= 0),
+    ],
+    [products]
+  );
 
   const paintsCategory =
     categoriesList.find(
@@ -29,11 +36,21 @@ export default function HomePage() {
     (s) => s.parentCategory === paintsCategory.name
   );
 
-  const topPaints = inStockFirst
-    .filter((p) => p.category === paintsCategory.name)
-    .slice(0, 8);
-  const paintIds = new Set(topPaints.map((p) => p.id));
-  const otherProducts = inStockFirst.filter((p) => !paintIds.has(p.id)).slice(0, 8);
+  const topPaintsGrouped = useMemo(
+    () =>
+      groupCatalogProducts(
+        inStockFirst.filter((p) => p.category === paintsCategory.name)
+      ).slice(0, 8),
+    [inStockFirst, paintsCategory.name]
+  );
+
+  const otherProductsGrouped = useMemo(
+    () =>
+      groupCatalogProducts(
+        inStockFirst.filter((p) => p.category !== paintsCategory.name)
+      ).slice(0, 8),
+    [inStockFirst, paintsCategory.name]
+  );
 
   return (
     <>
@@ -278,8 +295,12 @@ export default function HomePage() {
             </div>
           ) : (
             <div className="product-grid">
-              {topPaints.map((product) => (
-                <ProductCard key={product.id} product={product} />
+              {topPaintsGrouped.map((grp) => (
+                <ProductCard
+                  key={grp.groupKey}
+                  group={grp}
+                  onOpenOptions={setActiveOptionsGroup}
+                />
               ))}
             </div>
           )}
@@ -287,7 +308,7 @@ export default function HomePage() {
       </section>
 
       {/* More Supplies Right on the Homepage */}
-      {otherProducts.length > 0 && (
+      {otherProductsGrouped.length > 0 && (
         <section className="section" style={{ padding: '24px 0' }}>
           <div className="container">
             <div className="section-header" style={{ marginBottom: '14px' }}>
@@ -304,12 +325,23 @@ export default function HomePage() {
             </div>
 
             <div className="product-grid">
-              {otherProducts.map((product) => (
-                <ProductCard key={product.id} product={product} />
+              {otherProductsGrouped.map((grp) => (
+                <ProductCard
+                  key={grp.groupKey}
+                  group={grp}
+                  onOpenOptions={setActiveOptionsGroup}
+                />
               ))}
             </div>
           </div>
         </section>
+      )}
+
+      {activeOptionsGroup && (
+        <ProductOptionsModal
+          group={activeOptionsGroup}
+          onClose={() => setActiveOptionsGroup(null)}
+        />
       )}
     </>
   );
