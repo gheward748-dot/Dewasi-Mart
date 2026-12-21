@@ -38,46 +38,34 @@ export default function HomePage() {
   return (
     <>
       {/* Clean Compact Hero Banner */}
-      <section style={{ padding: '18px 0 10px' }}>
+      <section style={{ padding: '14px 0 8px' }}>
         <div className="container">
-          <div
-            style={{
-              background: 'linear-gradient(120deg, #134e2e 0%, #15803d 65%, #166534 100%)',
-              color: '#ffffff',
-              borderRadius: '16px',
-              padding: '26px 28px',
-              display: 'flex',
-              flexWrap: 'wrap',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '18px',
-            }}
-          >
+          <div className="home-hero-banner">
             <div>
               <span
                 style={{
                   display: 'inline-block',
                   background: 'rgba(255,255,255,0.16)',
                   color: '#dcfce7',
-                  fontSize: '0.74rem',
+                  fontSize: '0.72rem',
                   fontWeight: 700,
                   padding: '4px 10px',
                   borderRadius: '999px',
-                  marginBottom: '10px',
+                  marginBottom: '8px',
                 }}
               >
                 Jojawar, Pali &amp; Surrounding Villages
               </span>
-              <h1 style={{ color: '#ffffff', fontSize: 'clamp(1.45rem, 2.8vw, 2.1rem)', lineHeight: 1.18 }}>
+              <h1 style={{ color: '#ffffff', fontSize: 'clamp(1.3rem, 2.8vw, 2.1rem)', lineHeight: 1.2 }}>
                 Paints, Plumbing, Hardware &amp; Building Supplies
               </h1>
             </div>
 
-            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               <button
                 type="button"
-                className="btn"
-                style={{ background: '#ffffff', color: '#14532d' }}
+                className="btn btn-sm"
+                style={{ background: '#ffffff', color: '#14532d', padding: '9px 15px' }}
                 onClick={() =>
                   navigate('catalog', { category: paintsCategory.name, subCategory: 'All' })
                 }
@@ -86,11 +74,12 @@ export default function HomePage() {
               </button>
               <button
                 type="button"
-                className="btn"
+                className="btn btn-sm"
                 style={{
                   background: 'rgba(255,255,255,0.14)',
                   color: '#ffffff',
                   borderColor: 'rgba(255,255,255,0.3)',
+                  padding: '9px 15px',
                 }}
                 onClick={() => navigate('catalog', { category: 'All', subCategory: 'All' })}
               >
@@ -101,11 +90,11 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* Shop by Category — HomeRun Visual Tile Grid */}
-      <section style={{ padding: '24px 0 12px' }} id="categories-section">
+      {/* Shop by Category — Responsive 3-Col Mobile / Auto Desktop Grid */}
+      <section style={{ padding: '18px 0 10px' }} id="categories-section">
         <div className="container">
-          <div className="section-header" style={{ marginBottom: '16px' }}>
-            <h2 className="section-title" style={{ fontSize: '1.3rem' }}>Shop by Category</h2>
+          <div className="section-header" style={{ marginBottom: '14px' }}>
+            <h2 className="section-title" style={{ fontSize: '1.25rem' }}>Shop by Category</h2>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
@@ -115,13 +104,7 @@ export default function HomePage() {
             </button>
           </div>
 
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(145px, 1fr))',
-              gap: '14px',
-            }}
-          >
+          <div className="home-cat-grid">
             {categoriesList.map((cat) => {
               const customImg = cat.imageUrl || storefrontMedia?.categories?.[cat.name];
               return (
@@ -136,7 +119,7 @@ export default function HomePage() {
                     display: 'flex',
                     flexDirection: 'column',
                     alignItems: 'center',
-                    gap: '8px',
+                    gap: '6px',
                     textAlign: 'center',
                   }}
                 >
@@ -150,7 +133,7 @@ export default function HomePage() {
                       display: 'grid',
                       placeItems: 'center',
                       overflow: 'hidden',
-                      padding: customImg ? '8px' : '16px',
+                      padding: customImg ? '8px' : '14px',
                       transition: 'border-color 0.15s ease, transform 0.15s ease',
                     }}
                   >
@@ -161,12 +144,12 @@ export default function HomePage() {
                         style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                       />
                     ) : (
-                      <div style={{ color: '#15803d', transform: 'scale(1.5)' }}>
-                        <CategoryIcon category={cat.name} size={28} />
+                      <div style={{ color: '#15803d', transform: 'scale(1.35)' }}>
+                        <CategoryIcon category={cat.name} size={26} />
                       </div>
                     )}
                   </div>
-                  <span style={{ fontSize: '0.88rem', fontWeight: 600, color: '#1f2937' }}>
+                  <span style={{ fontSize: '0.82rem', fontWeight: 600, color: '#1f2937', lineHeight: 1.25 }}>
                     {cat.name}
                   </span>
                 </button>
@@ -178,10 +161,10 @@ export default function HomePage() {
 
       {/* Paints Sub-Categories Strip */}
       {paintSubCategories.length > 0 && (
-        <section style={{ padding: '18px 0 18px' }}>
+        <section style={{ padding: '14px 0 18px' }}>
           <div className="container">
             <div className="section-header" style={{ marginBottom: '14px' }}>
-              <h2 className="section-title" style={{ fontSize: '1.3rem' }}>
+              <h2 className="section-title" style={{ fontSize: '1.25rem' }}>
                 Explore {paintsCategory.name}
               </h2>
               <button
@@ -195,13 +178,7 @@ export default function HomePage() {
               </button>
             </div>
 
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fill, minmax(145px, 1fr))',
-                gap: '14px',
-              }}
-            >
+            <div className="home-cat-grid">
               {paintSubCategories.map((sub) => {
                 const customSubImg = sub.imageUrl || storefrontMedia?.subCategories?.[sub.name];
                 return (
@@ -221,7 +198,7 @@ export default function HomePage() {
                       display: 'flex',
                       flexDirection: 'column',
                       alignItems: 'center',
-                      gap: '8px',
+                      gap: '6px',
                       textAlign: 'center',
                     }}
                   >
@@ -235,7 +212,7 @@ export default function HomePage() {
                         display: 'grid',
                         placeItems: 'center',
                         overflow: 'hidden',
-                        padding: customSubImg ? '8px' : '16px',
+                        padding: customSubImg ? '8px' : '14px',
                       }}
                     >
                       {customSubImg ? (
@@ -245,12 +222,12 @@ export default function HomePage() {
                           style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                         />
                       ) : (
-                        <div style={{ color: '#15803d', transform: 'scale(1.35)' }}>
-                          <CategoryIcon category="Paints" size={26} />
+                        <div style={{ color: '#15803d', transform: 'scale(1.25)' }}>
+                          <CategoryIcon category="Paints" size={24} />
                         </div>
                       )}
                     </div>
-                    <span style={{ fontSize: '0.86rem', fontWeight: 600, color: '#1f2937' }}>
+                    <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#1f2937', lineHeight: 1.25 }}>
                       {sub.label || sub.name}
                     </span>
                   </button>
@@ -276,10 +253,10 @@ export default function HomePage() {
       )}
 
       {/* Top Paints Right on the Homepage */}
-      <section className="section section-muted" style={{ padding: '28px 0' }}>
+      <section className="section section-muted" style={{ padding: '24px 0' }}>
         <div className="container">
-          <div className="section-header" style={{ marginBottom: '16px' }}>
-            <h2 className="section-title" style={{ fontSize: '1.35rem' }}>
+          <div className="section-header" style={{ marginBottom: '14px' }}>
+            <h2 className="section-title" style={{ fontSize: '1.25rem' }}>
               Paints, Emulsions &amp; Waterproofing
             </h2>
             <button
@@ -311,10 +288,10 @@ export default function HomePage() {
 
       {/* More Supplies Right on the Homepage */}
       {otherProducts.length > 0 && (
-        <section className="section" style={{ padding: '28px 0' }}>
+        <section className="section" style={{ padding: '24px 0' }}>
           <div className="container">
-            <div className="section-header" style={{ marginBottom: '16px' }}>
-              <h2 className="section-title" style={{ fontSize: '1.35rem' }}>
+            <div className="section-header" style={{ marginBottom: '14px' }}>
+              <h2 className="section-title" style={{ fontSize: '1.25rem' }}>
                 Plumbing, Hardware &amp; More Supplies
               </h2>
               <button
