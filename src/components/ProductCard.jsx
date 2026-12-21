@@ -39,11 +39,7 @@ export default function ProductCard({ product }) {
         <p className="product-unit">{product.unit}</p>
 
         <div className="product-card-footer">
-          {product.stock <= 0 ? (
-            <button type="button" className="btn btn-secondary btn-sm btn-full" disabled>
-              Out of Stock
-            </button>
-          ) : cartEntry ? (
+          {cartEntry ? (
             <div className="qty-stepper">
               <button
                 type="button"
