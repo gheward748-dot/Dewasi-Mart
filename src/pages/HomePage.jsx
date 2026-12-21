@@ -15,10 +15,10 @@ export default function HomePage() {
     navigate,
   } = useStore();
 
-  const inStockFirst = [
-    ...products.filter((p) => p.stock > 0 && p.featured),
-    ...products.filter((p) => p.stock > 0 && !p.featured),
-    ...products.filter((p) => p.stock <= 0),
+  // Only show in-stock products on the storefront
+  const inStockOnly = [
+    ...products.filter((p) => Number(p.stock) > 0 && p.featured),
+    ...products.filter((p) => Number(p.stock) > 0 && !p.featured),
   ];
 
   const paintsCategory =
@@ -29,11 +29,11 @@ export default function HomePage() {
     (s) => s.parentCategory === paintsCategory.name
   );
 
-  const topPaints = inStockFirst
+  const topPaints = inStockOnly
     .filter((p) => p.category === paintsCategory.name)
     .slice(0, 8);
   const paintIds = new Set(topPaints.map((p) => p.id));
-  const otherProducts = inStockFirst.filter((p) => !paintIds.has(p.id)).slice(0, 8);
+  const otherProducts = inStockOnly.filter((p) => !paintIds.has(p.id)).slice(0, 8);
 
   return (
     <>
@@ -253,38 +253,40 @@ export default function HomePage() {
       )}
 
       {/* Top Paints Right on the Homepage */}
-      <section className="section section-muted" style={{ padding: '24px 0' }}>
-        <div className="container">
-          <div className="section-header" style={{ marginBottom: '14px' }}>
-            <h2 className="section-title" style={{ fontSize: '1.25rem' }}>
-              Paints, Emulsions &amp; Waterproofing
-            </h2>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() =>
-                navigate('catalog', { category: paintsCategory.name, subCategory: 'All' })
-              }
-            >
-              See All {paintsCategory.name}
-            </button>
-          </div>
+      {(loading || topPaints.length > 0) && (
+        <section className="section section-muted" style={{ padding: '24px 0' }}>
+          <div className="container">
+            <div className="section-header" style={{ marginBottom: '14px' }}>
+              <h2 className="section-title" style={{ fontSize: '1.25rem' }}>
+                Paints, Emulsions &amp; Waterproofing
+              </h2>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() =>
+                  navigate('catalog', { category: paintsCategory.name, subCategory: 'All' })
+                }
+              >
+                See All {paintsCategory.name}
+              </button>
+            </div>
 
-          {loading ? (
-            <div className="skeleton-grid">
-              {[1, 2, 3, 4].map((n) => (
-                <div key={n} className="skeleton-card" />
-              ))}
-            </div>
-          ) : (
-            <div className="product-grid">
-              {topPaints.map((product) => (
-                <ProductCard key={product.id} product={product} />
-              ))}
-            </div>
-          )}
-        </div>
-      </section>
+            {loading ? (
+              <div className="skeleton-grid">
+                {[1, 2, 3, 4].map((n) => (
+                  <div key={n} className="skeleton-card" />
+                ))}
+              </div>
+            ) : (
+              <div className="product-grid">
+                {topPaints.map((product) => (
+                  <ProductCard key={product.id} product={product} />
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* More Supplies Right on the Homepage */}
       {otherProducts.length > 0 && (
