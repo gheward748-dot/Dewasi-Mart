@@ -2,57 +2,144 @@ import React from 'react';
 import { formatINR, useStore } from '../context/StoreContext';
 import ProductArtwork from './ProductArtwork';
 
-export default function ProductCard({ product }) {
+export default function ProductCard({ product, group, onOpenOptions }) {
   const { cart, addToCart, updateCartQty, navigate } = useStore();
-  const cartEntry = cart.find((i) => i.productId === product.id);
 
-  const discountPct =
-    product.mrp > product.price
-      ? Math.round(((product.mrp - product.price) / product.mrp) * 100)
-      : 0;
+  const resolvedGroup = group || {
+    groupKey: product.id,
+    baseName: product.name,
+    primaryProduct: product,
+    options: [
+      {
+        optionKey: product.id,
+        productId: product.id,
+        variantId: null,
+        label: product.unit,
+        price: Number(product.price),
+        mrp: Number(product.mrp) || Number(product.price),
+        product,
+      },
+    ],
+  };
 
-  const openDetail = () => navigate('product', { productId: product.id });
+  const { baseName, primaryProduct, options } = resolvedGroup;
+  const hasMultipleOptions = options.length > 1;
+  const singleOpt = options[0];
+
+  const singleCartEntry = !hasMultipleOptions
+    ? cart.find(
+        (i) =>
+          i.productId === singleOpt.productId &&
+          (i.variantId || null) === (singleOpt.variantId || null)
+      )
+    : null;
+
+  const groupTotalInCart = hasMultipleOptions
+    ? options.reduce((sum, opt) => {
+        const found = cart.find(
+          (i) =>
+            i.productId === opt.productId &&
+            (i.variantId || null) === (opt.variantId || null)
+        );
+        return sum + (found ? found.quantity : 0);
+      }, 0)
+    : 0;
+
+  const bestDiscountPct = options.reduce((best, opt) => {
+    if (opt.mrp > opt.price) {
+      const pct = Math.round(((opt.mrp - opt.price) / opt.mrp) * 100);
+      return Math.max(best, pct);
+    }
+    return best;
+  }, 0);
+
+  const openDetail = () =>
+    navigate('product', { productId: singleOpt.productId });
+
+  const handleOptionsClick = () => {
+    if (onOpenOptions) {
+      onOpenOptions(resolvedGroup);
+    } else {
+      openDetail();
+    }
+  };
+
+  const optionPreviewText = hasMultipleOptions
+    ? options
+        .slice(0, 4)
+        .map((o) => o.label)
+        .join(' • ')
+    : singleOpt.label;
 
   return (
     <article className="product-card">
       <div className="product-thumb" onClick={openDetail}>
-        {discountPct > 0 && (
+        {bestDiscountPct > 0 && (
           <span className="product-discount-tag">
-            Save {discountPct}%
+            Save {bestDiscountPct}%
           </span>
         )}
-        <ProductArtwork product={product} size={118} />
+        <ProductArtwork product={primaryProduct} size={114} />
       </div>
 
       <div className="product-body">
         <div className="product-price-row">
-          <span className="price-current">{formatINR(product.price)}</span>
-          {product.mrp > product.price && (
-            <span className="price-mrp">{formatINR(product.mrp)}</span>
+          <span className="price-current">{formatINR(singleOpt.price)}</span>
+          {singleOpt.mrp > singleOpt.price && (
+            <span className="price-mrp">{formatINR(singleOpt.mrp)}</span>
           )}
         </div>
 
         <h3 className="product-title" onClick={openDetail}>
-          {product.name}
+          {baseName}
         </h3>
 
-        <p className="product-unit">{product.unit}</p>
+        <p className="product-unit">{optionPreviewText}</p>
 
         <div className="product-card-footer">
-          {cartEntry ? (
+          {hasMultipleOptions ? (
+            <button
+              type="button"
+              className={`btn btn-sm btn-full ${
+                groupTotalInCart > 0 ? 'btn-primary' : 'btn-secondary'
+              }`}
+              style={
+                groupTotalInCart === 0
+                  ? { borderColor: 'var(--green)', color: 'var(--green-dark)' }
+                  : undefined
+              }
+              onClick={handleOptionsClick}
+            >
+              {groupTotalInCart > 0
+                ? `${groupTotalInCart} in cart • ${options.length} Options`
+                : `${options.length} Options ▾`}
+            </button>
+          ) : singleCartEntry ? (
             <div className="qty-stepper">
               <button
                 type="button"
                 aria-label="Decrease quantity"
-                onClick={() => updateCartQty(product.id, cartEntry.quantity - 1)}
+                onClick={() =>
+                  updateCartQty(
+                    singleOpt.productId,
+                    singleCartEntry.quantity - 1,
+                    singleOpt.variantId
+                  )
+                }
               >
                 -
               </button>
-              <span>{cartEntry.quantity} in cart</span>
+              <span>{singleCartEntry.quantity} in cart</span>
               <button
                 type="button"
                 aria-label="Increase quantity"
-                onClick={() => updateCartQty(product.id, cartEntry.quantity + 1)}
+                onClick={() =>
+                  updateCartQty(
+                    singleOpt.productId,
+                    singleCartEntry.quantity + 1,
+                    singleOpt.variantId
+                  )
+                }
               >
                 +
               </button>
@@ -61,7 +148,9 @@ export default function ProductCard({ product }) {
             <button
               type="button"
               className="btn btn-primary btn-sm btn-full"
-              onClick={() => addToCart(product.id, 1)}
+              onClick={() =>
+                addToCart(singleOpt.productId, 1, singleOpt.variantId)
+              }
             >
               Add to Cart
             </button>
