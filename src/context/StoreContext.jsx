@@ -335,24 +335,24 @@ export function StoreProvider({ children }) {
   const addToCart = (productId, qty = 1) => {
     const product = products.find((p) => p.id === productId);
     if (!product) return;
-    if (product.stock <= 0) {
-      showToast('This item is currently out of stock.');
-      return;
-    }
+
+    const hasStockCap = Number(product.stock) > 0;
 
     setCart((prev) => {
       const existing = prev.find((i) => i.productId === productId);
       if (existing) {
-        const nextQty = Math.min(product.stock, existing.quantity + qty);
+        const rawNext = existing.quantity + qty;
+        const nextQty = hasStockCap ? Math.min(Number(product.stock), rawNext) : rawNext;
         if (nextQty === existing.quantity) {
-          showToast(`Maximum available stock (${product.stock}) reached.`);
+          showToast(`Maximum available quantity (${product.stock}) reached.`);
           return prev;
         }
         showToast(`Updated quantity for ${product.name}`);
         return prev.map((i) => (i.productId === productId ? { ...i, quantity: nextQty } : i));
       }
       showToast(`Added ${product.name} to cart`);
-      return [...prev, { productId, quantity: Math.min(product.stock, qty) }];
+      const initialQty = hasStockCap ? Math.min(Number(product.stock), qty) : qty;
+      return [...prev, { productId, quantity: initialQty }];
     });
   };
 
@@ -363,8 +363,9 @@ export function StoreProvider({ children }) {
       removeFromCart(productId);
       return;
     }
-    const clamped = Math.min(product.stock, nextQty);
-    if (nextQty > product.stock) {
+    const hasStockCap = Number(product.stock) > 0;
+    const clamped = hasStockCap ? Math.min(Number(product.stock), nextQty) : nextQty;
+    if (hasStockCap && nextQty > Number(product.stock)) {
       showToast(`Only ${product.stock} unit(s) available in stock.`);
     }
     setCart((prev) =>
