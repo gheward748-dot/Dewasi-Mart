@@ -9,14 +9,14 @@ export default function ProductDetailPage() {
 
   const product = products.find((p) => p.id === selectedProductId);
 
-  if (!product) {
+  if (!product || Number(product.stock) <= 0) {
     return (
       <section className="section">
         <div className="container">
           <div className="card-box" style={{ textAlign: 'center', padding: '44px 20px' }}>
-            <h2 style={{ marginBottom: '8px' }}>Product not found</h2>
+            <h2 style={{ marginBottom: '8px' }}>Product not available</h2>
             <p style={{ color: 'var(--text-muted)', marginBottom: '16px' }}>
-              This item may have been removed or is unavailable.
+              This item is currently out of stock or unavailable.
             </p>
             <button
               type="button"
@@ -37,7 +37,12 @@ export default function ProductDetailPage() {
       : 0;
 
   const related = products
-    .filter((p) => p.category === product.category && p.id !== product.id)
+    .filter(
+      (p) =>
+        p.category === product.category &&
+        p.id !== product.id &&
+        Number(p.stock) > 0
+    )
     .slice(0, 4);
 
   const handleBuyNow = () => {
@@ -96,9 +101,7 @@ export default function ProductDetailPage() {
                 )}
               </div>
               <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '6px' }}>
-                {product.stock > 0
-                  ? `In Stock (${product.stock} available for dispatch)`
-                  : 'Currently Out of Stock'}
+                In Stock ({product.stock} available for dispatch)
               </p>
             </div>
 
@@ -106,45 +109,39 @@ export default function ProductDetailPage() {
               {product.description}
             </p>
 
-            {product.stock > 0 ? (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center' }}>
-                <div className="qty-stepper" style={{ width: '132px' }}>
-                  <button
-                    type="button"
-                    onClick={() => setQty((q) => Math.max(1, q - 1))}
-                  >
-                    -
-                  </button>
-                  <span>{qty}</span>
-                  <button
-                    type="button"
-                    onClick={() => setQty((q) => Math.min(product.stock, q + 1))}
-                  >
-                    +
-                  </button>
-                </div>
-
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center' }}>
+              <div className="qty-stepper" style={{ width: '132px' }}>
                 <button
                   type="button"
-                  className="btn btn-primary"
-                  onClick={() => addToCart(product.id, qty)}
+                  onClick={() => setQty((q) => Math.max(1, q - 1))}
                 >
-                  Add to Cart
+                  -
                 </button>
-
+                <span>{qty}</span>
                 <button
                   type="button"
-                  className="btn btn-secondary"
-                  onClick={handleBuyNow}
+                  onClick={() => setQty((q) => Math.min(product.stock, q + 1))}
                 >
-                  Buy Now (COD / WhatsApp)
+                  +
                 </button>
               </div>
-            ) : (
-              <button type="button" className="btn btn-secondary" disabled>
-                Currently Out of Stock
+
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => addToCart(product.id, qty)}
+              >
+                Add to Cart
               </button>
-            )}
+
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleBuyNow}
+              >
+                Buy Now (COD / WhatsApp)
+              </button>
+            </div>
 
             {product.specs && Object.keys(product.specs).length > 0 && (
               <table className="specs-table">
