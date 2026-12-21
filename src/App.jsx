@@ -1,8 +1,9 @@
 import React from 'react';
-import { StoreProvider, useStore } from './context/StoreContext';
+import { formatINR, StoreProvider, useStore } from './context/StoreContext';
 import Navbar from './components/Navbar';
 import CartDrawer from './components/CartDrawer';
 import Footer from './components/Footer';
+import { CartIcon } from './components/Icons';
 import HomePage from './pages/HomePage';
 import CatalogPage from './pages/CatalogPage';
 import ProductDetailPage from './pages/ProductDetailPage';
@@ -11,7 +12,7 @@ import AccountPage from './pages/AccountPage';
 import AdminDashboard from './pages/AdminDashboard';
 
 function AppShell() {
-  const { route, toast } = useStore();
+  const { route, toast, cartCount, cartTotal, cartOpen, setCartOpen } = useStore();
 
   // Separate Admin portal — never exposes admin controls inside the customer storefront
   if (route === 'admin') {
@@ -35,6 +36,41 @@ function AppShell() {
       </main>
       <Footer />
       <CartDrawer />
+
+      {cartCount > 0 && !cartOpen && route !== 'checkout' && (
+        <div
+          className="mobile-cart-bar"
+          role="region"
+          aria-label="Quick cart summary"
+          onClick={() => setCartOpen(true)}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <CartIcon size={20} />
+            <div>
+              <div style={{ fontSize: '0.76rem', opacity: 0.9, lineHeight: 1.2 }}>
+                {cartCount} {cartCount === 1 ? 'item' : 'items'} in cart
+              </div>
+              <strong style={{ fontSize: '1rem', lineHeight: 1.2 }}>
+                {formatINR(cartTotal)}
+              </strong>
+            </div>
+          </div>
+          <span
+            style={{
+              background: '#ffffff',
+              color: 'var(--green-dark)',
+              fontWeight: 700,
+              fontSize: '0.84rem',
+              padding: '7px 13px',
+              borderRadius: '8px',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            View Cart &rarr;
+          </span>
+        </div>
+      )}
+
       {toast && <div className="toast-container">{toast}</div>}
     </div>
   );
