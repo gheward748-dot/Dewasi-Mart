@@ -27,7 +27,6 @@ export default function CheckoutPage() {
     pincode: customerProfile.pincode || '',
   });
 
-  // Auto-fill when logged-in cloud profile loads
   useEffect(() => {
     setForm((prev) => ({
       name: prev.name || customerProfile.name || '',
@@ -306,6 +305,7 @@ export default function CheckoutPage() {
                   id="chk-name"
                   className="input-control"
                   type="text"
+                  autoComplete="name"
                   placeholder="e.g., Mahendra Dewasi"
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
@@ -319,6 +319,8 @@ export default function CheckoutPage() {
                   id="chk-phone"
                   className="input-control"
                   type="tel"
+                  inputMode="numeric"
+                  autoComplete="tel"
                   maxLength={10}
                   placeholder="10-digit mobile number"
                   value={form.phone}
@@ -333,6 +335,7 @@ export default function CheckoutPage() {
                   id="chk-address"
                   className="input-control"
                   type="text"
+                  autoComplete="street-address"
                   placeholder="House no., Mohalla, Near School / Temple"
                   value={form.address}
                   onChange={(e) => setForm({ ...form, address: e.target.value })}
@@ -346,6 +349,7 @@ export default function CheckoutPage() {
                   id="chk-village"
                   className="input-control"
                   type="text"
+                  autoComplete="address-level2"
                   placeholder="e.g., Jojawar, Marwar Junction, Pali"
                   value={form.village}
                   onChange={(e) => setForm({ ...form, village: e.target.value })}
@@ -359,6 +363,8 @@ export default function CheckoutPage() {
                   id="chk-pin"
                   className="input-control"
                   type="text"
+                  inputMode="numeric"
+                  autoComplete="postal-code"
                   maxLength={6}
                   placeholder="e.g., 306022"
                   value={form.pincode}
