@@ -9,14 +9,14 @@ export default function ProductDetailPage() {
 
   const product = products.find((p) => p.id === selectedProductId);
 
-  if (!product || Number(product.stock) <= 0) {
+  if (!product) {
     return (
       <section className="section">
         <div className="container">
           <div className="card-box" style={{ textAlign: 'center', padding: '44px 20px' }}>
-            <h2 style={{ marginBottom: '8px' }}>Product not available</h2>
+            <h2 style={{ marginBottom: '8px' }}>Product not found</h2>
             <p style={{ color: 'var(--text-muted)', marginBottom: '16px' }}>
-              This item is currently out of stock or unavailable.
+              This item may have been removed or is unavailable.
             </p>
             <button
               type="button"
@@ -37,18 +37,15 @@ export default function ProductDetailPage() {
       : 0;
 
   const related = products
-    .filter(
-      (p) =>
-        p.category === product.category &&
-        p.id !== product.id &&
-        Number(p.stock) > 0
-    )
+    .filter((p) => p.category === product.category && p.id !== product.id)
     .slice(0, 4);
 
   const handleBuyNow = () => {
     addToCart(product.id, qty);
     navigate('checkout');
   };
+
+  const hasStockCap = Number(product.stock) > 0;
 
   return (
     <section className="section">
@@ -101,7 +98,9 @@ export default function ProductDetailPage() {
                 )}
               </div>
               <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '6px' }}>
-                In Stock ({product.stock} available for dispatch)
+                {hasStockCap
+                  ? `In Stock (${product.stock} available for dispatch)`
+                  : 'Available for COD & WhatsApp Order'}
               </p>
             </div>
 
@@ -120,7 +119,9 @@ export default function ProductDetailPage() {
                 <span>{qty}</span>
                 <button
                   type="button"
-                  onClick={() => setQty((q) => Math.min(product.stock, q + 1))}
+                  onClick={() =>
+                    setQty((q) => (hasStockCap ? Math.min(Number(product.stock), q + 1) : q + 1))
+                  }
                 >
                   +
                 </button>
