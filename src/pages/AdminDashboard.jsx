@@ -26,6 +26,7 @@ const EMPTY_FORM = {
   unit: '',
   price: '',
   purchasePrice: '',
+  gstRate: '',
   mrp: '',
   stock: '',
   badge: '',
@@ -101,6 +102,7 @@ export default function AdminDashboard() {
     adminPurchases,
     adminReturns,
     adminExpenses,
+    inventorySnapshots,
     accountingSettings,
     adminUser,
     authLoading,
@@ -111,6 +113,7 @@ export default function AdminDashboard() {
     lockOwnerAccess,
     saveAccountingSettingsAdmin,
     saveStorefrontMediaAdmin,
+    bulkSetCategoryGstAdmin,
     saveProductAdmin,
     deleteProductAdmin,
     updateOrderStatusAdmin,
@@ -365,6 +368,10 @@ export default function AdminDashboard() {
       imageUrl: product.imageUrl || '',
       price: String(product.price),
       purchasePrice: product.purchasePrice ? String(product.purchasePrice) : '',
+      gstRate:
+        product.gstRate !== undefined && product.gstRate !== null
+          ? String(product.gstRate)
+          : '',
       mrp: String(product.mrp),
       stock: String(product.stock),
       variants: Array.isArray(product.variants)
@@ -530,6 +537,7 @@ export default function AdminDashboard() {
         imageUrl: editingForm.imageUrl.trim(),
         price: priceNum,
         purchasePrice: purchaseNum,
+        gstRate: editingForm.gstRate === '' ? null : Number(editingForm.gstRate),
         mrp: Math.max(priceNum, mrpNum),
         stock: stockNum,
         variants: cleanVariants,
@@ -612,7 +620,7 @@ export default function AdminDashboard() {
   const handleExportProductsCsv = () => {
     downloadCsv(
       'dewasi-mart-products.csv',
-      ['SKU', 'Name', 'Category', 'Sub-Category', 'Unit', 'Purchase Price (INR)', 'Selling Price (INR)', 'MRP (INR)', 'Stock'],
+      ['SKU', 'Name', 'Category', 'Sub-Category', 'Unit', 'Purchase Price (INR)', 'GST %', 'Selling Price (INR)', 'MRP (INR)', 'Stock'],
       filteredProducts.map((p) => [
         p.sku,
         p.name,
@@ -620,6 +628,7 @@ export default function AdminDashboard() {
         p.subCategory || (p.category === 'Paints' ? inferPaintSubCategory(p) : ''),
         p.unit,
         p.purchasePrice || 0,
+        p.gstRate ?? '',
         p.price,
         p.mrp,
         p.stock,
@@ -736,12 +745,10 @@ export default function AdminDashboard() {
     products: { title: 'Product Catalog', sub: 'Manage items, pack size options, purchase costs & photos' },
     inventory: { title: 'Inventory & Stock Value', sub: 'Track stock levels, alerts & 1-click stock valuation' },
     cashbook: { title: 'Cash Book, Purchases & Returns', sub: 'Track Cash Drawer, UPI Bank, supplier purchases & returns' },
-    reports: { title: 'Reports & Balance Sheet', sub: 'Trading P&L, Balance Sheet, Accounting Ratios & CA PDF Export' },
+    reports: { title: 'Reports & Balance Sheet', sub: 'GMROI Insights, Trading P&L, Balance Sheet & CA PDF Export' },
   };
 
-  const currentMeta = TAB_TITLES[activeTab] || TAB_TITLES.orders;
-
-  return (
+  const currentMeta = TAB_TITLES[activeTab] || TAB_TITLES.orders;return (
     <div className="suite-layout">
       <style>{`
         .suite-layout {
@@ -1227,10 +1234,25 @@ export default function AdminDashboard() {
                     type="number"
                     min="0"
                     className="input-control"
-                    placeholder="Your buying rate (or use Paint Calculator)"
+                    placeholder="Your buying rate (inclusive GST)"
                     value={editingForm.purchasePrice}
                     onChange={(e) => setEditingForm({ ...editingForm, purchasePrice: e.target.value })}
                   />
+                </div>
+                <div className="form-field">
+                  <label>Inclusive GST % (for Profit Insights)</label>
+                  <select
+                    className="select-control"
+                    value={editingForm.gstRate}
+                    onChange={(e) => setEditingForm({ ...editingForm, gstRate: e.target.value })}
+                  >
+                    <option value="">Not Set</option>
+                    <option value="0">0% (Exempt)</option>
+                    <option value="5">5% GST</option>
+                    <option value="12">12% GST</option>
+                    <option value="18">18% GST</option>
+                    <option value="28">28% GST</option>
+                  </select>
                 </div>
                 <div className="form-field">
                   <label>Selling Price (INR) *</label>
@@ -1290,7 +1312,7 @@ export default function AdminDashboard() {
                   >
                     <div>
                       <strong style={{ fontSize: '0.88rem' }}>
-                        Pack / Size Options (Optional — shows as &ldquo;Options&rdquo; on 1 card)
+                        Pack / Size Options (Optional &mdash; shows as &ldquo;Options&rdquo; on 1 card)
                       </strong>
                       <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
                         Add 20 Ltr, 10 Ltr, 4 Ltr, 1 Ltr inside a single product so it doesn&apos;t list 4 separate times.
@@ -1631,6 +1653,9 @@ export default function AdminDashboard() {
                           {p.unit}
                           {Array.isArray(p.variants) && p.variants.length > 0
                             ? ` • ${p.variants.length} pack options`
+                            : ''}
+                          {p.gstRate !== undefined && p.gstRate !== null
+                            ? ` • ${p.gstRate}% GST`
                             : ''}
                           {p.featured ? ' • Featured' : ''}
                           {p.bestseller ? ' • Best Seller' : ''}
@@ -1984,12 +2009,15 @@ export default function AdminDashboard() {
         {activeTab === 'reports' && (
           <ReportsTab
             products={products}
+            categoriesList={categoriesList}
             orders={adminOrders}
             purchases={adminPurchases}
             returns={adminReturns}
             expenses={adminExpenses}
+            inventorySnapshots={inventorySnapshots}
             accountingSettings={accountingSettings}
             onSaveAccountingSettings={saveAccountingSettingsAdmin}
+            onBulkSetCategoryGst={bulkSetCategoryGstAdmin}
             showToast={showToast}
           />
         )}
