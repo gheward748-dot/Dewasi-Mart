@@ -19,6 +19,7 @@ const KEYS = {
   CUSTOMER: 'dewasi_mart_customer_v1',
   MY_ORDERS: 'dewasi_mart_my_orders_v1',
   LAST_ORDER: 'dewasi_mart_last_order_v1',
+  INV_SNAPSHOTS: 'dewasi_mart_inv_snapshots_v1',
 };
 
 function readStorage(key, fallback) {
@@ -38,6 +39,13 @@ function writeStorage(key, value) {
   } catch (err) {
     console.error(`Storage write error for ${key}:`, err);
   }
+}
+
+function getLocalTodayYmd() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
 }
 
 async function ensureProductsSeeded() {
@@ -70,6 +78,72 @@ export const dataService = {
     await ensureProductsSeeded();
     await deleteDoc(doc(db, 'products', productId));
     return this.getProducts();
+  },
+
+  async bulkUpdateCategoryGst(categoryName, gstRate) {
+    const snap = await getDocs(collection(db, 'products'));
+    const batch = writeBatch(db);
+    let hasChanges = false;
+
+    snap.docs.forEach((d) => {
+      const data = d.data();
+      if (data.category === categoryName) {
+        hasChanges = true;
+        batch.update(doc(db, 'products', d.id), { gstRate: Number(gstRate) });
+      }
+    });
+
+    if (hasChanges) {
+      await batch.commit();
+    }
+    return this.getProducts();
+  },
+
+  async getInventorySnapshots() {
+    const localSnaps = readStorage(KEYS.INV_SNAPSHOTS, []);
+    try {
+      const snap = await getDocs(collection(db, 'inventorySnapshots'));
+      const cloudSnaps = snap.docs.map((d) => ({ ...d.data(), date: d.id }));
+      const mergedMap = new Map();
+      localSnaps.forEach((s) => mergedMap.set(s.date, s));
+      cloudSnaps.forEach((s) => mergedMap.set(s.date, s));
+      const merged = Array.from(mergedMap.values()).sort((a, b) =>
+        a.date.localeCompare(b.date)
+      );
+      writeStorage(KEYS.INV_SNAPSHOTS, merged);
+      return merged;
+    } catch {
+      return localSnaps;
+    }
+  },
+
+  async saveTodayInventorySnapshot(productsList = []) {
+    if (!productsList.length) return this.getInventorySnapshots();
+    const todayYmd = getLocalTodayYmd();
+    const snapshot = {
+      date: todayYmd,
+      updatedAt: new Date().toISOString(),
+      items: productsList.map((p) => ({
+        productId: p.id,
+        name: p.name,
+        category: p.category,
+        stock: Number(p.stock) || 0,
+        purchasePrice: Number(p.purchasePrice) || 0,
+        gstRate: p.gstRate ?? null,
+      })),
+    };
+
+    const localSnaps = readStorage(KEYS.INV_SNAPSHOTS, []);
+    const filtered = localSnaps.filter((s) => s.date !== todayYmd);
+    writeStorage(KEYS.INV_SNAPSHOTS, [...filtered, snapshot]);
+
+    try {
+      await setDoc(doc(db, 'inventorySnapshots', todayYmd), snapshot);
+    } catch {
+      // Cloud rule for inventorySnapshots not added yet — local snapshot still works safely
+    }
+
+    return this.getInventorySnapshots();
   },
 
   async batchRenameCategory(renames = []) {
