@@ -33,6 +33,7 @@ const EMPTY_FORM = {
   featured: false,
   bestseller: false,
   description: '',
+  variants: [],
 };
 
 function compressImageToDataUrl(file, maxSize = 480, quality = 0.75) {
@@ -345,6 +346,7 @@ export default function AdminDashboard() {
       sku: `DM-${Math.floor(100 + Math.random() * 900)}`,
       category: defaultCat,
       subCategory: defaultSubs[0]?.name || '',
+      variants: [],
     });
   };
 
@@ -365,7 +367,68 @@ export default function AdminDashboard() {
       purchasePrice: product.purchasePrice ? String(product.purchasePrice) : '',
       mrp: String(product.mrp),
       stock: String(product.stock),
+      variants: Array.isArray(product.variants)
+        ? product.variants.map((v) => ({
+            id: v.id || `var-${Date.now()}-${Math.random()}`,
+            unit: v.unit || '',
+            purchasePrice: v.purchasePrice ? String(v.purchasePrice) : '',
+            price: v.price ? String(v.price) : '',
+            mrp: v.mrp ? String(v.mrp) : '',
+            stock: v.stock !== undefined ? String(v.stock) : '0',
+          }))
+        : [],
     });
+  };
+
+  const handleAddVariantRow = (unitLabel = '') => {
+    setEditingForm((prev) => ({
+      ...prev,
+      variants: [
+        ...(prev.variants || []),
+        {
+          id: `var-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          unit: unitLabel,
+          purchasePrice: '',
+          price: '',
+          mrp: '',
+          stock: prev.stock || '0',
+        },
+      ],
+    }));
+  };
+
+  const handleApplyPaintPackPreset = () => {
+    setEditingForm((prev) => {
+      const existing = prev.variants || [];
+      const existingUnits = new Set(existing.map((v) => v.unit.trim().toLowerCase()));
+      const additions = ['20 Ltr', '10 Ltr', '4 Ltr', '1 Ltr']
+        .filter((u) => !existingUnits.has(u.toLowerCase()))
+        .map((u, idx) => ({
+          id: `var-${Date.now()}-${idx}`,
+          unit: u,
+          purchasePrice: '',
+          price: '',
+          mrp: '',
+          stock: prev.stock || '0',
+        }));
+      return { ...prev, variants: [...existing, ...additions] };
+    });
+  };
+
+  const handleUpdateVariantRow = (idx, field, val) => {
+    setEditingForm((prev) => ({
+      ...prev,
+      variants: (prev.variants || []).map((v, i) =>
+        i === idx ? { ...v, [field]: val } : v
+      ),
+    }));
+  };
+
+  const handleRemoveVariantRow = (idx) => {
+    setEditingForm((prev) => ({
+      ...prev,
+      variants: (prev.variants || []).filter((_, i) => i !== idx),
+    }));
   };
 
   const handleImageUpload = async (e) => {
@@ -392,15 +455,53 @@ export default function AdminDashboard() {
   const handleSaveProduct = async (e) => {
     e.preventDefault();
     setFormError('');
-    if (!editingForm.name.trim() || !editingForm.unit.trim()) {
-      setFormError('Product name and unit/pack size are required.');
+
+    const rawVariants = (editingForm.variants || []).filter(
+      (v) => v.unit.trim() || Number(v.price) > 0
+    );
+    const cleanVariants = [];
+    for (const v of rawVariants) {
+      const vPrice = Number(v.price);
+      if (!v.unit.trim() || Number.isNaN(vPrice) || vPrice <= 0) {
+        setFormError('Every Pack Option must have a Pack Name (e.g., 20 Ltr) and Selling Price > 0.');
+        return;
+      }
+      const vMrp = Number(v.mrp) || vPrice;
+      const vCost = Math.max(0, Number(v.purchasePrice) || 0);
+      const vStock = Math.max(0, Number(v.stock) || 0);
+      cleanVariants.push({
+        id: v.id || `var-${Date.now()}-${cleanVariants.length}`,
+        unit: v.unit.trim(),
+        price: vPrice,
+        mrp: Math.max(vPrice, vMrp),
+        purchasePrice: vCost,
+        stock: vStock,
+      });
+    }
+
+    const lowestVariant =
+      cleanVariants.length > 0
+        ? [...cleanVariants].sort((a, b) => a.price - b.price)[0]
+        : null;
+
+    const resolvedUnit = editingForm.unit.trim() || lowestVariant?.unit || '';
+    const priceNum = Number(editingForm.price) || lowestVariant?.price || 0;
+    const purchaseNum =
+      Math.max(0, Number(editingForm.purchasePrice) || 0) ||
+      lowestVariant?.purchasePrice ||
+      0;
+    const mrpNum = Number(editingForm.mrp) || lowestVariant?.mrp || priceNum;
+    const stockNum =
+      editingForm.stock !== ''
+        ? Number(editingForm.stock)
+        : lowestVariant
+        ? lowestVariant.stock
+        : 0;
+
+    if (!editingForm.name.trim() || !resolvedUnit) {
+      setFormError('Product name and unit/pack size (or Pack Options) are required.');
       return;
     }
-    const priceNum = Number(editingForm.price);
-    const purchaseNum = Math.max(0, Number(editingForm.purchasePrice) || 0);
-    const mrpNum = Number(editingForm.mrp) || priceNum;
-    const stockNum = Number(editingForm.stock);
-
     if (Number.isNaN(priceNum) || priceNum <= 0) {
       setFormError('Enter a valid positive selling price.');
       return;
@@ -424,13 +525,14 @@ export default function AdminDashboard() {
       await saveProductAdmin({
         ...editingForm,
         name: editingForm.name.trim(),
-        unit: editingForm.unit.trim(),
+        unit: resolvedUnit,
         subCategory: resolvedSub,
         imageUrl: editingForm.imageUrl.trim(),
         price: priceNum,
         purchasePrice: purchaseNum,
         mrp: Math.max(priceNum, mrpNum),
         stock: stockNum,
+        variants: cleanVariants,
         description: editingForm.description.trim() || 'Retail supply item at Dewasi Mart.',
         specs: editingForm.specs || {},
       });
@@ -631,7 +733,7 @@ export default function AdminDashboard() {
   const TAB_TITLES = {
     orders: { title: 'Orders & Billing', sub: 'Manage online orders, counter bills, split payments & PDFs' },
     khata: { title: 'Khata / Debtors Ledger', sub: 'Party-wise credit balances, manual receipts & statements' },
-    products: { title: 'Product Catalog', sub: 'Manage items, paint sub-categories, purchase costs & photos' },
+    products: { title: 'Product Catalog', sub: 'Manage items, pack size options, purchase costs & photos' },
     inventory: { title: 'Inventory & Stock Value', sub: 'Track stock levels, alerts & 1-click stock valuation' },
     cashbook: { title: 'Cash Book, Purchases & Returns', sub: 'Track Cash Drawer, UPI Bank, supplier purchases & returns' },
     reports: { title: 'Reports & Balance Sheet', sub: 'Trading P&L, Balance Sheet, Accounting Ratios & CA PDF Export' },
@@ -1101,7 +1203,7 @@ export default function AdminDashboard() {
                 )}
 
                 <div className="form-field">
-                  <label>Pack / Unit *</label>
+                  <label>Default Pack / Unit *</label>
                   <input
                     className="input-control"
                     placeholder="e.g., 20 Ltr, 1 Piece"
@@ -1165,6 +1267,121 @@ export default function AdminDashboard() {
                     value={editingForm.badge}
                     onChange={(e) => setEditingForm({ ...editingForm, badge: e.target.value })}
                   />
+                </div>
+
+                <div
+                  className="form-field full"
+                  style={{
+                    background: 'var(--surface)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 'var(--radius-sm)',
+                    padding: '12px',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '8px',
+                      marginBottom: '8px',
+                    }}
+                  >
+                    <div>
+                      <strong style={{ fontSize: '0.88rem' }}>
+                        Pack / Size Options (Optional — shows as &ldquo;Options&rdquo; on 1 card)
+                      </strong>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                        Add 20 Ltr, 10 Ltr, 4 Ltr, 1 Ltr inside a single product so it doesn&apos;t list 4 separate times.
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={handleApplyPaintPackPreset}
+                      >
+                        + Quick: 20L / 10L / 4L / 1L
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => handleAddVariantRow('')}
+                      >
+                        + Add Pack Option
+                      </button>
+                    </div>
+                  </div>
+
+                  {(editingForm.variants || []).length > 0 && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '8px' }}>
+                      {editingForm.variants.map((v, idx) => (
+                        <div
+                          key={v.id || idx}
+                          style={{
+                            display: 'grid',
+                            gridTemplateColumns: '1.2fr 1fr 1fr 1fr 0.8fr auto',
+                            gap: '6px',
+                            alignItems: 'center',
+                          }}
+                        >
+                          <input
+                            className="input-control"
+                            style={{ padding: '6px 8px', fontSize: '0.82rem' }}
+                            placeholder="Pack (e.g. 20 Ltr)"
+                            value={v.unit}
+                            onChange={(e) => handleUpdateVariantRow(idx, 'unit', e.target.value)}
+                          />
+                          <input
+                            type="number"
+                            min="0"
+                            className="input-control"
+                            style={{ padding: '6px 8px', fontSize: '0.82rem' }}
+                            placeholder="Cost ₹"
+                            value={v.purchasePrice}
+                            onChange={(e) =>
+                              handleUpdateVariantRow(idx, 'purchasePrice', e.target.value)
+                            }
+                          />
+                          <input
+                            type="number"
+                            min="1"
+                            className="input-control"
+                            style={{ padding: '6px 8px', fontSize: '0.82rem', fontWeight: 700 }}
+                            placeholder="Sell ₹ *"
+                            value={v.price}
+                            onChange={(e) => handleUpdateVariantRow(idx, 'price', e.target.value)}
+                          />
+                          <input
+                            type="number"
+                            min="0"
+                            className="input-control"
+                            style={{ padding: '6px 8px', fontSize: '0.82rem' }}
+                            placeholder="MRP ₹"
+                            value={v.mrp}
+                            onChange={(e) => handleUpdateVariantRow(idx, 'mrp', e.target.value)}
+                          />
+                          <input
+                            type="number"
+                            min="0"
+                            className="input-control"
+                            style={{ padding: '6px 8px', fontSize: '0.82rem' }}
+                            placeholder="Stock"
+                            value={v.stock}
+                            onChange={(e) => handleUpdateVariantRow(idx, 'stock', e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            onClick={() => handleRemoveVariantRow(idx)}
+                          >
+                            X
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="form-field full">
@@ -1412,6 +1629,9 @@ export default function AdminDashboard() {
                         <strong>{p.name}</strong>
                         <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
                           {p.unit}
+                          {Array.isArray(p.variants) && p.variants.length > 0
+                            ? ` • ${p.variants.length} pack options`
+                            : ''}
                           {p.featured ? ' • Featured' : ''}
                           {p.bestseller ? ' • Best Seller' : ''}
                         </div>
@@ -1643,7 +1863,7 @@ export default function AdminDashboard() {
                           <td>
                             {(o.items || []).map((i, idx) => (
                               <div key={`${i.productId}-${idx}`} style={{ fontSize: '0.8rem' }}>
-                                {i.name} &times; {i.quantity}
+                                {i.name} {i.unit ? `(${i.unit})` : ''} &times; {i.quantity}
                               </div>
                             ))}
                           </td>
