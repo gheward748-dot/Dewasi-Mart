@@ -21,12 +21,6 @@ export default function CatalogPage() {
 
   const [sortBy, setSortBy] = useState('featured');
 
-  // Hide out-of-stock products from customer catalog and item counts
-  const inStockProducts = useMemo(
-    () => products.filter((p) => Number(p.stock) > 0),
-    [products]
-  );
-
   const activeCategoryObj = useMemo(
     () => categoriesList.find((c) => c.name === selectedCategory) || null,
     [categoriesList, selectedCategory]
@@ -46,7 +40,7 @@ export default function CatalogPage() {
       map[s.name] = 0;
     });
     if (!hasSubSidebar) return map;
-    inStockProducts.forEach((p) => {
+    products.forEach((p) => {
       if (p.category === selectedCategory) {
         const sub = p.subCategory || (isPaintsView ? inferPaintSubCategory(p) : '');
         if (sub) {
@@ -55,11 +49,11 @@ export default function CatalogPage() {
       }
     });
     return map;
-  }, [inStockProducts, activeSubs, hasSubSidebar, selectedCategory, isPaintsView]);
+  }, [products, activeSubs, hasSubSidebar, selectedCategory, isPaintsView]);
 
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    let list = inStockProducts.filter((p) => {
+    let list = products.filter((p) => {
       const catMatch = selectedCategory === 'All' || p.category === selectedCategory;
       const productSub =
         p.subCategory || (isPaintsView ? inferPaintSubCategory(p) : '');
@@ -85,7 +79,7 @@ export default function CatalogPage() {
     }
     return list;
   }, [
-    inStockProducts,
+    products,
     selectedCategory,
     selectedSubCategory,
     hasSubSidebar,
@@ -207,7 +201,7 @@ export default function CatalogPage() {
                 setSelectedSubCategory('All');
               }}
             >
-              <option value="All">All Categories ({inStockProducts.length})</option>
+              <option value="All">All Categories ({products.length})</option>
               {categoriesList.map((c) => (
                 <option key={c.id} value={c.name}>
                   {c.name}
@@ -269,7 +263,7 @@ export default function CatalogPage() {
                 <div>
                   <div>All {selectedCategory}</div>
                   <div style={{ fontSize: '0.72rem', color: 'var(--text-light)' }}>
-                    {inStockProducts.filter((p) => p.category === selectedCategory).length} items
+                    {products.filter((p) => p.category === selectedCategory).length} items
                   </div>
                 </div>
               </button>
