@@ -1,15 +1,56 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { formatINR, useStore } from '../context/StoreContext';
+import { groupCatalogProducts } from '../utils/productGroups';
 import ProductArtwork from '../components/ProductArtwork';
 import ProductCard from '../components/ProductCard';
+import ProductOptionsModal from '../components/ProductOptionsModal';
 
 export default function ProductDetailPage() {
   const { products, selectedProductId, addToCart, navigate } = useStore();
   const [qty, setQty] = useState(1);
+  const [selectedOptionKey, setSelectedOptionKey] = useState('');
+  const [activeOptionsGroup, setActiveOptionsGroup] = useState(null);
 
-  const product = products.find((p) => p.id === selectedProductId);
+  const allGroups = useMemo(() => groupCatalogProducts(products), [products]);
 
-  if (!product) {
+  const currentGroup = useMemo(() => {
+    const byGroup = allGroups.find((g) =>
+      g.options.some((o) => o.productId === selectedProductId)
+    );
+    if (byGroup) return byGroup;
+    const raw = products.find((p) => p.id === selectedProductId);
+    if (!raw) return null;
+    return {
+      groupKey: raw.id,
+      baseName: raw.name,
+      primaryProduct: raw,
+      options: [
+        {
+          optionKey: raw.id,
+          productId: raw.id,
+          variantId: null,
+          label: raw.unit,
+          price: Number(raw.price),
+          mrp: Number(raw.mrp) || Number(raw.price),
+          product: raw,
+        },
+      ],
+    };
+  }, [allGroups, products, selectedProductId]);
+
+  useEffect(() => {
+    setQty(1);
+    if (!currentGroup) {
+      setSelectedOptionKey('');
+      return;
+    }
+    const matchingOpt =
+      currentGroup.options.find((o) => o.productId === selectedProductId) ||
+      currentGroup.options[0];
+    setSelectedOptionKey(matchingOpt?.optionKey || '');
+  }, [selectedProductId, currentGroup]);
+
+  if (!currentGroup) {
     return (
       <section className="section">
         <div className="container">
@@ -31,17 +72,27 @@ export default function ProductDetailPage() {
     );
   }
 
+  const activeOption =
+    currentGroup.options.find((o) => o.optionKey === selectedOptionKey) ||
+    currentGroup.options[0];
+  const product = activeOption.product;
+
   const discountPct =
-    product.mrp > product.price
-      ? Math.round(((product.mrp - product.price) / product.mrp) * 100)
+    activeOption.mrp > activeOption.price
+      ? Math.round(((activeOption.mrp - activeOption.price) / activeOption.mrp) * 100)
       : 0;
 
-  const related = products
-    .filter((p) => p.category === product.category && p.id !== product.id)
-    .slice(0, 4);
+  const relatedGroups = useMemo(() => {
+    const sameCategory = products.filter(
+      (p) => p.category === product.category && p.id !== product.id
+    );
+    return groupCatalogProducts(sameCategory)
+      .filter((g) => g.groupKey !== currentGroup.groupKey)
+      .slice(0, 4);
+  }, [products, product.category, product.id, currentGroup.groupKey]);
 
   const handleBuyNow = () => {
-    addToCart(product.id, qty);
+    addToCart(activeOption.productId, qty, activeOption.variantId);
     navigate('checkout');
   };
 
@@ -62,7 +113,7 @@ export default function ProductDetailPage() {
             {product.category}
           </button>
           <span>/</span>
-          <span style={{ color: 'var(--text)', fontWeight: 600 }}>{product.name}</span>
+          <span style={{ color: 'var(--text)', fontWeight: 600 }}>{currentGroup.baseName}</span>
         </nav>
 
         <div className="detail-grid">
@@ -78,19 +129,59 @@ export default function ProductDetailPage() {
               </span>
             </div>
 
-            <h1>{product.name}</h1>
+            <h1>{currentGroup.baseName}</h1>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.95rem' }}>
-              Pack / Unit: <strong>{product.unit}</strong>
+              Selected Pack: <strong>{activeOption.label}</strong>
             </p>
+
+            {/* Pack / Size Selector Pills */}
+            {currentGroup.options.length > 1 && (
+              <div style={{ marginTop: '14px' }}>
+                <div style={{ fontSize: '0.82rem', fontWeight: 700, marginBottom: '8px' }}>
+                  Choose Pack Size ({currentGroup.options.length} Options):
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                  {currentGroup.options.map((opt) => {
+                    const isSelected = opt.optionKey === activeOption.optionKey;
+                    return (
+                      <button
+                        key={opt.optionKey}
+                        type="button"
+                        onClick={() => setSelectedOptionKey(opt.optionKey)}
+                        style={{
+                          padding: '8px 12px',
+                          borderRadius: '10px',
+                          border: isSelected
+                            ? '2px solid var(--green)'
+                            : '1px solid var(--border-strong)',
+                          background: isSelected ? 'var(--green-soft)' : '#ffffff',
+                          color: isSelected ? 'var(--green-dark)' : 'var(--text)',
+                          textAlign: 'left',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '2px',
+                          minWidth: '82px',
+                        }}
+                      >
+                        <strong style={{ fontSize: '0.86rem' }}>{opt.label}</strong>
+                        <span style={{ fontSize: '0.78rem', fontWeight: 600 }}>
+                          {formatINR(opt.price)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="detail-price-box">
               <div style={{ display: 'flex', alignItems: 'baseline', gap: '12px', flexWrap: 'wrap' }}>
                 <span style={{ fontSize: '1.8rem', fontWeight: 800, fontFamily: 'Plus Jakarta Sans, sans-serif' }}>
-                  {formatINR(product.price)}
+                  {formatINR(activeOption.price)}
                 </span>
-                {product.mrp > product.price && (
+                {activeOption.mrp > activeOption.price && (
                   <span style={{ textDecoration: 'line-through', color: 'var(--text-light)' }}>
-                    MRP {formatINR(product.mrp)}
+                    MRP {formatINR(activeOption.mrp)}
                   </span>
                 )}
                 {discountPct > 0 && (
@@ -130,7 +221,7 @@ export default function ProductDetailPage() {
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => addToCart(product.id, qty)}
+                onClick={() => addToCart(activeOption.productId, qty, activeOption.variantId)}
               >
                 Add to Cart
               </button>
@@ -161,19 +252,30 @@ export default function ProductDetailPage() {
           </div>
         </div>
 
-        {related.length > 0 && (
+        {relatedGroups.length > 0 && (
           <div style={{ marginTop: '52px' }}>
             <h2 className="section-title" style={{ marginBottom: '18px' }}>
               More in {product.category}
             </h2>
             <div className="product-grid">
-              {related.map((item) => (
-                <ProductCard key={item.id} product={item} />
+              {relatedGroups.map((grp) => (
+                <ProductCard
+                  key={grp.groupKey}
+                  group={grp}
+                  onOpenOptions={setActiveOptionsGroup}
+                />
               ))}
             </div>
           </div>
         )}
       </div>
+
+      {activeOptionsGroup && (
+        <ProductOptionsModal
+          group={activeOptionsGroup}
+          onClose={() => setActiveOptionsGroup(null)}
+        />
+      )}
     </section>
   );
 }
