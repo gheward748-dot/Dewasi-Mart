@@ -1,6 +1,6 @@
 export const DEFAULT_LOYALTY_SETTINGS = {
   defaultProfitPct: 10, // 10% of gross profit
-  pointsPerRupee: 1,    // 1 Point = Rs. 1 (change anytime, e.g. 10 = 10 Pts per Rs. 1)
+  pointsPerRupee: 1,    // 1 Point = Rs. 1 (change anytime, e.g. 5 = 5 Pts per Rs. 1)
   categoryProfitPct: {},
 };
 
@@ -96,7 +96,6 @@ export function calculateBillKarigarReward({
     rewardRupees += lineProfit * (pct / 100);
   }
 
-  // Subtract returned items for this bill
   const orderReturns = returns.filter((r) => r.orderId === order.id);
   for (const ret of orderReturns) {
     for (const item of ret.items || []) {
@@ -156,6 +155,9 @@ export function buildKarigarSummaries({
   karigars.forEach((k) => {
     summaryMap[k.id] = {
       ...k,
+      unlockedRupees: 0,
+      pendingRupees: 0,
+      redeemedRupees: 0,
       unlockedPoints: 0,
       pendingPoints: 0,
       redeemedPoints: 0,
@@ -174,6 +176,9 @@ export function buildKarigarSummaries({
         name: entry.karigarName || 'Unknown Karigar',
         phone: entry.karigarPhone || '-',
         trade: entry.trade || 'Painter',
+        unlockedRupees: 0,
+        pendingRupees: 0,
+        redeemedRupees: 0,
         unlockedPoints: 0,
         pendingPoints: 0,
         redeemedPoints: 0,
@@ -188,16 +193,18 @@ export function buildKarigarSummaries({
     const target = summaryMap[entry.karigarId];
     const order = orderMap[entry.orderId];
 
-    // Live sync with order status, returns & Udhaar payment status
     let effectiveStatus = 'Pending Customer Payment';
-    let effectivePoints = Number(entry.pointsEarned) || 0;
+    let effectiveRewardRs = Math.round(
+      (Number(entry.pointsEarned) || 0) /
+        Math.max(0.01, Number(entry.pointsPerRupeeUsed || ptsPerRs) || 1)
+    );
     let effectiveProfit = Number(entry.billProfit) || 0;
     let missingCostItems = [];
 
     if (order) {
       if (order.status === 'Cancelled') {
         effectiveStatus = 'Bill Cancelled';
-        effectivePoints = 0;
+        effectiveRewardRs = 0;
         effectiveProfit = 0;
       } else {
         const liveCalc = calculateBillKarigarReward({
@@ -208,18 +215,22 @@ export function buildKarigarSummaries({
             ...loyaltySettings,
             defaultProfitPct: entry.rewardPctUsed ?? loyaltySettings.defaultProfitPct,
           },
-          overridePointsPerRupee: entry.pointsPerRupeeUsed ?? loyaltySettings.pointsPerRupee,
+          overridePointsPerRupee: ptsPerRs,
         });
-        effectivePoints = liveCalc.points;
+        effectiveRewardRs = liveCalc.rewardRupees;
         effectiveProfit = liveCalc.billProfit;
         missingCostItems = liveCalc.missingCostItems;
         effectiveStatus = liveCalc.isPaid ? 'Unlocked' : 'Pending Customer Payment';
       }
     }
 
+    const effectivePoints = Math.round(effectiveRewardRs * ptsPerRs);
+
     if (effectiveStatus === 'Unlocked') {
+      target.unlockedRupees += effectiveRewardRs;
       target.unlockedPoints += effectivePoints;
     } else if (effectiveStatus === 'Pending Customer Payment') {
+      target.pendingRupees += effectiveRewardRs;
       target.pendingPoints += effectivePoints;
     }
 
@@ -228,6 +239,7 @@ export function buildKarigarSummaries({
       orderDate: order?.createdAt || entry.createdAt,
       billTotal: order?.total ?? entry.billTotal ?? 0,
       effectiveProfit,
+      effectiveRewardRs,
       effectivePoints,
       effectiveStatus,
       missingCostItems,
@@ -237,15 +249,18 @@ export function buildKarigarSummaries({
   karigarRedemptions.forEach((red) => {
     const target = summaryMap[red.karigarId];
     if (!target) return;
-    target.redeemedPoints += Number(red.pointsRedeemed) || 0;
-    target.totalPayoutRupees += Number(red.payoutAmount) || 0;
+    const paidRs = Number(red.payoutAmount) || 0;
+    const pts = Number(red.pointsRedeemed) || 0;
+    target.redeemedRupees += paidRs > 0 ? paidRs : Math.round(pts / ptsPerRs);
+    target.redeemedPoints += pts;
+    target.totalPayoutRupees += paidRs;
     target.redemptions.push(red);
   });
 
   return Object.values(summaryMap)
     .map((k) => {
-      const availablePoints = Math.max(0, k.unlockedPoints - k.redeemedPoints);
-      const availableRupees = Math.round(availablePoints / ptsPerRs);
+      const availableRupees = Math.max(0, Math.round(k.unlockedRupees - k.redeemedRupees));
+      const availablePoints = Math.round(availableRupees * ptsPerRs);
       return {
         ...k,
         availablePoints,
