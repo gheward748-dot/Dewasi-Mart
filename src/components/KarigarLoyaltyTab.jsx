@@ -1,0 +1,875 @@
+import React, { useMemo, useState } from 'react';
+import { formatINR } from '../context/StoreContext';
+import {
+  buildKarigarSummaries,
+  calculateBillKarigarReward,
+  DEFAULT_LOYALTY_SETTINGS,
+} from '../utils/karigarLoyalty';
+import { CloseIcon } from './Icons';
+
+export default function KarigarLoyaltyTab({
+  karigars = [],
+  karigarPoints = [],
+  karigarRedemptions = [],
+  loyaltySettings = DEFAULT_LOYALTY_SETTINGS,
+  orders = [],
+  products = [],
+  returns = [],
+  categoriesList = [],
+  onSaveKarigar,
+  onDeleteKarigar,
+  onAwardBillPoints,
+  onDeletePointEntry,
+  onRedeemPoints,
+  onSaveLoyaltySettings,
+  showToast,
+}) {
+  const [search, setSearch] = useState('');
+  const [tradeFilter, setTradeFilter] = useState('All');
+  const [expandedId, setExpandedId] = useState(null);
+
+  // Settings Panel
+  const [showSettings, setShowSettings] = useState(false);
+  const [profitPctInput, setProfitPctInput] = useState(
+    String(loyaltySettings?.defaultProfitPct ?? 10)
+  );
+  const [pointsPerRsInput, setPointsPerRsInput] = useState(
+    String(loyaltySettings?.pointsPerRupee ?? 1)
+  );
+  const [catPctInputs, setCatPctInputs] = useState(
+    loyaltySettings?.categoryProfitPct || {}
+  );
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  // Add Karigar Form
+  const [showAddKarigar, setShowAddKarigar] = useState(false);
+  const [kName, setKName] = useState('');
+  const [kPhone, setKPhone] = useState('');
+  const [kTrade, setKTrade] = useState('Painter');
+  const [kNotes, setKNotes] = useState('');
+  const [savingKarigar, setSavingKarigar] = useState(false);
+
+  // Tag Existing Bill Modal
+  const [showTagBill, setShowTagBill] = useState(false);
+  const [billSearch, setBillSearch] = useState('');
+  const [selectedOrderId, setSelectedOrderId] = useState('');
+  const [selectedKarigarId, setSelectedKarigarId] = useState('');
+  const [taggingBill, setTaggingBill] = useState(false);
+
+  // Redeem Modal
+  const [redeemTarget, setRedeemTarget] = useState(null);
+  const [redeemPts, setRedeemPts] = useState('');
+  const [redeemRs, setRedeemRs] = useState('');
+  const [redeemMode, setRedeemMode] = useState('Cash');
+  const [redeemNote, setRedeemNote] = useState('');
+  const [savingRedeem, setSavingRedeem] = useState(false);
+
+  const ptsPerRs = Math.max(0.01, Number(loyaltySettings?.pointsPerRupee ?? 1) || 1);
+
+  const summaries = useMemo(
+    () =>
+      buildKarigarSummaries({
+        karigars,
+        karigarPoints,
+        karigarRedemptions,
+        orders,
+        products,
+        returns,
+        loyaltySettings,
+      }),
+    [karigars, karigarPoints, karigarRedemptions, orders, products, returns, loyaltySettings]
+  );
+
+  const totals = useMemo(() => {
+    return summaries.reduce(
+      (acc, k) => ({
+        availablePts: acc.availablePts + k.availablePoints,
+        pendingPts: acc.pendingPts + k.pendingPoints,
+        paidRs: acc.paidRs + k.totalPayoutRupees,
+      }),
+      { availablePts: 0, pendingPts: 0, paidRs: 0 }
+    );
+  }, [summaries]);
+
+  const visibleKarigars = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return summaries.filter((k) => {
+      const tradeOk = tradeFilter === 'All' || k.trade === tradeFilter;
+      const qOk =
+        !q ||
+        (k.name || '').toLowerCase().includes(q) ||
+        (k.phone || '').toLowerCase().includes(q);
+      return tradeOk && qOk;
+    });
+  }, [summaries, search, tradeFilter]);
+
+  const taggedOrderIds = useMemo(
+    () => new Set(karigarPoints.map((p) => p.orderId)),
+    [karigarPoints]
+  );
+
+  const availableBillsToTag = useMemo(() => {
+    const q = billSearch.trim().toLowerCase();
+    return orders
+      .filter((o) => o.status !== 'Cancelled' && !taggedOrderIds.has(o.id))
+      .filter(
+        (o) =>
+          !q ||
+          (o.id || '').toLowerCase().includes(q) ||
+          (o.customer?.name || '').toLowerCase().includes(q) ||
+          (o.customer?.phone || '').toLowerCase().includes(q)
+      )
+      .slice(0, 10);
+  }, [orders, taggedOrderIds, billSearch]);
+
+  const previewTagBill = useMemo(() => {
+    const order = orders.find((o) => o.id === selectedOrderId);
+    if (!order) return null;
+    return {
+      order,
+      calc: calculateBillKarigarReward({
+        order,
+        products,
+        returns,
+        loyaltySettings,
+      }),
+    };
+  }, [orders, selectedOrderId, products, returns, loyaltySettings]);
+
+  const handleSaveSettings = async (e) => {
+    e.preventDefault();
+    const pct = Math.max(0, Number(profitPctInput) || 0);
+    const rate = Number(pointsPerRsInput);
+    if (Number.isNaN(rate) || rate <= 0) {
+      showToast('Points per ₹1 must be greater than 0.');
+      return;
+    }
+
+    const cleanCatPcts = {};
+    Object.entries(catPctInputs).forEach(([cat, val]) => {
+      if (val !== '' && val !== null && val !== undefined) {
+        cleanCatPcts[cat] = Math.max(0, Number(val) || 0);
+      }
+    });
+
+    setSavingSettings(true);
+    try {
+      await onSaveLoyaltySettings({
+        defaultProfitPct: pct,
+        pointsPerRupee: rate,
+        categoryProfitPct: cleanCatPcts,
+      });
+      setShowSettings(false);
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleAddKarigar = async (e) => {
+    e.preventDefault();
+    if (!kName.trim()) {
+      showToast('Enter painter or plumber name.');
+      return;
+    }
+    setSavingKarigar(true);
+    try {
+      await onSaveKarigar({
+        name: kName.trim(),
+        phone: kPhone.trim(),
+        trade: kTrade,
+        notes: kNotes.trim(),
+      });
+      setKName('');
+      setKPhone('');
+      setKNotes('');
+      setShowAddKarigar(false);
+    } finally {
+      setSavingKarigar(false);
+    }
+  };
+
+  const handleTagBillSubmit = async (e) => {
+    e.preventDefault();
+    if (!selectedOrderId || !selectedKarigarId) {
+      showToast('Select both a bill and a Painter/Plumber.');
+      return;
+    }
+    const order = orders.find((o) => o.id === selectedOrderId);
+    const karigar = karigars.find((k) => k.id === selectedKarigarId);
+    if (!order || !karigar) return;
+
+    setTaggingBill(true);
+    try {
+      await onAwardBillPoints(order, karigar);
+      setShowTagBill(false);
+      setSelectedOrderId('');
+      setBillSearch('');
+    } finally {
+      setTaggingBill(false);
+    }
+  };
+
+  const openRedeemModal = (k) => {
+    setRedeemTarget(k);
+    setRedeemPts(String(k.availablePoints));
+    setRedeemRs(String(Math.round(k.availablePoints / ptsPerRs)));
+    setRedeemMode('Cash');
+    setRedeemNote('');
+  };
+
+  const handleConfirmRedeem = async (e) => {
+    e.preventDefault();
+    if (!redeemTarget) return;
+    const pts = Math.round(Number(redeemPts) || 0);
+    const rs = Math.max(0, Math.round(Number(redeemRs) || 0));
+    if (pts <= 0 || pts > redeemTarget.availablePoints) {
+      showToast(`Enter valid points between 1 and ${redeemTarget.availablePoints}.`);
+      return;
+    }
+    setSavingRedeem(true);
+    try {
+      await onRedeemPoints({
+        karigar: redeemTarget,
+        pointsRedeemed: pts,
+        payoutAmount: rs,
+        mode: redeemMode,
+        note: redeemNote.trim(),
+      });
+      setRedeemTarget(null);
+    } finally {
+      setSavingRedeem(false);
+    }
+  };
+
+  const sendWhatsAppBalance = (k) => {
+    const cleanPhone = String(k.phone || '').replace(/\D/g, '');
+    if (cleanPhone.length < 10) {
+      showToast('Add a valid 10-digit WhatsApp number for this karigar first.');
+      return;
+    }
+    const waPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
+    const msg = [
+      `Namaste ${k.name} ji,`,
+      `Your *DEWASI MART (Jojawar)* Karigar Loyalty update:`,
+      ``,
+      `Unlocked Points (Ready): *${k.availablePoints} Points*`,
+      k.pendingPoints > 0
+        ? `Pending Points (Unlocks after bill payment): *${k.pendingPoints} Points*`
+        : null,
+      ``,
+      `Thank you for working with DEWASI MART!`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    window.open(
+      `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`,
+      '_blank',
+      'noopener,noreferrer'
+    );
+  };
+
+  return (
+    <div>
+      <div className="alert alert-info" style={{ marginBottom: '16px' }}>
+        <strong>100% Private (Hidden from Customers):</strong> Painters &amp; Plumbers earn points from
+        your Composition-GST profit (<code>Net Sale &minus; Purchase Cost</code>). Points on Udhaar
+        bills stay <strong>Pending</strong> until the customer pays in full. Nothing appears on
+        customer bills or the website.
+      </div>
+
+      <div className="admin-stats" style={{ marginTop: 0 }}>
+        <div className="stat-card">
+          <span>Painters &amp; Plumbers</span>
+          <strong>{karigars.length}</strong>
+        </div>
+        <div className="stat-card">
+          <span>Unlocked Points (Payable)</span>
+          <strong style={{ color: 'var(--green-dark)' }}>
+            {totals.availablePts} pts ({formatINR(Math.round(totals.availablePts / ptsPerRs))})
+          </strong>
+        </div>
+        <div className="stat-card">
+          <span>Pending (Udhaar Unpaid)</span>
+          <strong style={{ color: 'var(--amber)' }}>{totals.pendingPts} pts</strong>
+        </div>
+        <div className="stat-card">
+          <span>Total Rewards Paid</span>
+          <strong>{formatINR(totals.paidRs)}</strong>
+        </div>
+      </div>
+
+      {/* Action Buttons Row */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '16px', justifyContent: 'space-between' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => setShowAddKarigar(!showAddKarigar)}
+          >
+            {showAddKarigar ? 'Close Form' : '+ Add Painter / Plumber'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              if (karigars.length === 0) {
+                showToast('Add a Painter or Plumber first.');
+                setShowAddKarigar(true);
+                return;
+              }
+              setSelectedKarigarId(karigars[0]?.id || '');
+              setShowTagBill(!showTagBill);
+            }}
+          >
+            + Link Existing Bill / Order
+          </button>
+        </div>
+
+        <button
+          type="button"
+          className={`btn btn-sm ${showSettings ? 'btn-primary' : 'btn-secondary'}`}
+          onClick={() => {
+            setProfitPctInput(String(loyaltySettings?.defaultProfitPct ?? 10));
+            setPointsPerRsInput(String(loyaltySettings?.pointsPerRupee ?? 1));
+            setCatPctInputs(loyaltySettings?.categoryProfitPct || {});
+            setShowSettings(!showSettings);
+          }}
+        >
+          Points Settings ({loyaltySettings?.defaultProfitPct ?? 10}% Profit &bull; {ptsPerRs} pt = ₹1)
+        </button>
+      </div>
+
+      {/* Configurable Point Value & Profit % Settings */}
+      {showSettings && (
+        <form
+          onSubmit={handleSaveSettings}
+          className="card-box"
+          style={{ marginBottom: '16px', borderColor: 'var(--green)' }}
+        >
+          <h3 style={{ fontSize: '1.05rem', marginBottom: '10px' }}>
+            Loyalty Points Settings (Editable Anytime)
+          </h3>
+          <div className="form-grid" style={{ marginBottom: '12px' }}>
+            <div className="form-field">
+              <label>Default Profit Share % (e.g. 10 = 10% of Profit)</label>
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step="any"
+                className="input-control"
+                value={profitPctInput}
+                onChange={(e) => setProfitPctInput(e.target.value)}
+              />
+            </div>
+            <div className="form-field">
+              <label>Points per ₹1 Reward (e.g. 1 = 1pt/₹1, 10 = 10pts/₹1)</label>
+              <input
+                type="number"
+                min="0.01"
+                step="any"
+                className="input-control"
+                value={pointsPerRsInput}
+                onChange={(e) => setPointsPerRsInput(e.target.value)}
+              />
+              <span style={{ fontSize: '0.75rem', color: 'var(--green-dark)', fontWeight: 600 }}>
+                Currently: 100 Points = {formatINR(Math.round(100 / (Number(pointsPerRsInput) || 1)))}
+              </span>
+            </div>
+          </div>
+
+          {categoriesList.length > 0 && (
+            <div style={{ marginBottom: '12px' }}>
+              <strong style={{ fontSize: '0.82rem', display: 'block', marginBottom: '6px' }}>
+                Optional Category Profit % Override (leave blank to use default {profitPctInput || 0}%):
+              </strong>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))', gap: '8px' }}>
+                {categoriesList.map((c) => (
+                  <div key={c.id} className="form-field">
+                    <label style={{ fontSize: '0.75rem' }}>{c.name} (%)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="any"
+                      className="input-control"
+                      style={{ padding: '6px 8px', fontSize: '0.82rem' }}
+                      placeholder={`Default (${profitPctInput || 0}%)`}
+                      value={catPctInputs[c.name] ?? ''}
+                      onChange={(e) =>
+                        setCatPctInputs((prev) => ({ ...prev, [c.name]: e.target.value }))
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <button type="submit" className="btn btn-primary btn-sm" disabled={savingSettings}>
+              {savingSettings ? 'Saving...' : 'Save Points Settings'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowSettings(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Add New Karigar Form */}
+      {showAddKarigar && (
+        <form
+          onSubmit={handleAddKarigar}
+          className="card-box"
+          style={{ marginBottom: '16px', borderColor: 'var(--green)' }}
+        >
+          <h3 style={{ fontSize: '1.05rem', marginBottom: '10px' }}>Add Painter / Plumber</h3>
+          <div className="form-grid">
+            <div className="form-field">
+              <label>Full Name *</label>
+              <input
+                className="input-control"
+                placeholder="e.g., Raju Painter"
+                value={kName}
+                onChange={(e) => setKName(e.target.value)}
+                autoFocus
+              />
+            </div>
+            <div className="form-field">
+              <label>10-Digit WhatsApp Phone</label>
+              <input
+                type="tel"
+                maxLength={10}
+                className="input-control"
+                placeholder="10-digit mobile"
+                value={kPhone}
+                onChange={(e) => setKPhone(e.target.value)}
+              />
+            </div>
+            <div className="form-field">
+              <label>Trade / Work</label>
+              <select
+                className="select-control"
+                value={kTrade}
+                onChange={(e) => setKTrade(e.target.value)}
+              >
+                <option value="Painter">Painter</option>
+                <option value="Plumber">Plumber</option>
+                <option value="Mason">Mason / Contractor</option>
+              </select>
+            </div>
+            <div className="form-field">
+              <label>Notes (optional)</label>
+              <input
+                className="input-control"
+                placeholder="e.g., Jojawar area"
+                value={kNotes}
+                onChange={(e) => setKNotes(e.target.value)}
+              />
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>
+            <button type="submit" className="btn btn-primary btn-sm" disabled={savingKarigar}>
+              {savingKarigar ? 'Saving...' : 'Save Painter / Plumber'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowAddKarigar(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Link Existing Bill / Website Order */}
+      {showTagBill && (
+        <form
+          onSubmit={handleTagBillSubmit}
+          className="card-box"
+          style={{ marginBottom: '16px', borderColor: 'var(--green)' }}
+        >
+          <h3 style={{ fontSize: '1.05rem', marginBottom: '10px' }}>
+            Link an Existing Bill / Website Order to a Painter or Plumber
+          </h3>
+          <div className="form-grid" style={{ marginBottom: '10px' }}>
+            <div className="form-field">
+              <label>1. Choose Painter / Plumber</label>
+              <select
+                className="select-control"
+                value={selectedKarigarId}
+                onChange={(e) => setSelectedKarigarId(e.target.value)}
+              >
+                {karigars.map((k) => (
+                  <option key={k.id} value={k.id}>
+                    {k.name} ({k.trade})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="form-field">
+              <label>2. Search Bill ID or Customer</label>
+              <input
+                className="input-control"
+                placeholder="Search DM-BILL / DM-ORD / customer..."
+                value={billSearch}
+                onChange={(e) => setBillSearch(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '12px' }}>
+            {availableBillsToTag.map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                className={`btn btn-sm ${selectedOrderId === b.id ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => setSelectedOrderId(b.id)}
+              >
+                {b.id} &bull; {b.customer?.name} ({formatINR(b.total)})
+              </button>
+            ))}
+          </div>
+
+          {previewTagBill && (
+            <div className="alert alert-success" style={{ marginBottom: '12px' }}>
+              Bill <strong>{previewTagBill.order.id}</strong> &bull; Composition Profit:{' '}
+              <strong>{formatINR(previewTagBill.calc.billProfit)}</strong> &bull; Points:{' '}
+              <strong>{previewTagBill.calc.points} pts</strong> (
+              {previewTagBill.calc.isPaid ? 'Unlocks Immediately' : 'Pending Customer Payment'})
+              {previewTagBill.calc.missingCostItems.length > 0 && (
+                <div style={{ fontSize: '0.78rem', color: 'var(--amber)', marginTop: '4px' }}>
+                  Note: Purchase Cost missing for: {previewTagBill.calc.missingCostItems.join(', ')} (0 pts awarded for missing-cost items)
+                </div>
+              )}
+            </div>
+          )}
+
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <button
+              type="submit"
+              className="btn btn-primary btn-sm"
+              disabled={taggingBill || !selectedOrderId || !selectedKarigarId}
+            >
+              {taggingBill ? 'Linking...' : 'Award Points Privately'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowTagBill(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Search & Trade Filter */}
+      <div className="card-box" style={{ padding: '12px 16px', marginBottom: '16px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+          <input
+            className="input-control"
+            style={{ flex: '1 1 220px' }}
+            placeholder="Search painter or plumber by name or phone..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          {['All', 'Painter', 'Plumber', 'Mason'].map((t) => (
+            <button
+              key={t}
+              type="button"
+              className={`btn btn-sm ${tradeFilter === t ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setTradeFilter(t)}
+            >
+              {t}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Karigar List */}
+      {visibleKarigars.length === 0 ? (
+        <div className="card-box" style={{ textAlign: 'center', padding: '32px', color: 'var(--text-muted)' }}>
+          No Painters or Plumbers added yet. Click <strong>+ Add Painter / Plumber</strong> above!
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          {visibleKarigars.map((k) => {
+            const isOpen = expandedId === k.id;
+            return (
+              <div key={k.id} className="card-box" style={{ padding: '16px' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '12px', alignItems: 'center' }}>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: '1.05rem' }}>{k.name}</strong>
+                      <span className="status-pill status-ok">{k.trade || 'Painter'}</span>
+                    </div>
+                    <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '2px' }}>
+                      Phone: <strong>{k.phone || '-'}</strong> &bull; {k.entries.length} bill(s)
+                      {k.notes ? ` • ${k.notes}` : ''}
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+                    <div style={{ textAlign: 'right', marginRight: '8px' }}>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                        UNLOCKED BALANCE
+                      </div>
+                      <strong style={{ fontSize: '1.1rem', color: 'var(--green-dark)' }}>
+                        {k.availablePoints} pts ({formatINR(k.availableRupees)})
+                      </strong>
+                      {k.pendingPoints > 0 && (
+                        <div style={{ fontSize: '0.74rem', color: 'var(--amber)', fontWeight: 600 }}>
+                          + {k.pendingPoints} pts Pending Udhaar
+                        </div>
+                      )}
+                    </div>
+
+                    {k.availablePoints > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => openRedeemModal(k)}
+                      >
+                        Redeem / Pay
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => sendWhatsAppBalance(k)}
+                    >
+                      WhatsApp Balance
+                    </button>
+
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setExpandedId(isOpen ? null : k.id)}
+                    >
+                      {isOpen ? 'Hide ▲' : 'History ▼'}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      onClick={() => {
+                        if (window.confirm(`Delete karigar "${k.name}"?`)) {
+                          onDeleteKarigar(k.id);
+                        }
+                      }}
+                    >
+                      Del
+                    </button>
+                  </div>
+                </div>
+
+                {isOpen && (
+                  <div style={{ marginTop: '14px', paddingTop: '14px', borderTop: '1px solid var(--border)' }}>
+                    <strong style={{ fontSize: '0.88rem', display: 'block', marginBottom: '8px' }}>
+                      Bills &amp; Points History
+                    </strong>
+                    {k.entries.length === 0 ? (
+                      <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '12px' }}>
+                        No bills linked yet.
+                      </p>
+                    ) : (
+                      <div className="table-wrap" style={{ marginBottom: '14px' }}>
+                        <table className="data-table" style={{ minWidth: '540px' }}>
+                          <thead>
+                            <tr>
+                              <th>Date</th>
+                              <th>Bill Ref</th>
+                              <th>Bill Total</th>
+                              <th>Your Profit</th>
+                              <th>Points</th>
+                              <th>Status</th>
+                              <th>Del</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {k.entries.map((entry) => (
+                              <tr key={entry.id}>
+                                <td>{new Date(entry.orderDate).toLocaleDateString('en-IN')}</td>
+                                <td><strong>{entry.orderId}</strong></td>
+                                <td>{formatINR(entry.billTotal)}</td>
+                                <td>{formatINR(entry.effectiveProfit)}</td>
+                                <td><strong>{entry.effectivePoints} pts</strong></td>
+                                <td>
+                                  <span
+                                    className={`status-pill ${
+                                      entry.effectiveStatus === 'Unlocked'
+                                        ? 'status-ok'
+                                        : entry.effectiveStatus === 'Pending Customer Payment'
+                                        ? 'status-low'
+                                        : 'status-out'
+                                    }`}
+                                  >
+                                    {entry.effectiveStatus}
+                                  </span>
+                                </td>
+                                <td>
+                                  <button
+                                    type="button"
+                                    className="btn btn-danger btn-sm"
+                                    onClick={() => {
+                                      if (window.confirm(`Remove points entry for ${entry.orderId}?`)) {
+                                        onDeletePointEntry(entry.id);
+                                      }
+                                    }}
+                                  >
+                                    Del
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    {k.redemptions.length > 0 && (
+                      <>
+                        <strong style={{ fontSize: '0.84rem', display: 'block', marginBottom: '6px' }}>
+                          Reward Payouts / Redemptions
+                        </strong>
+                        <div className="table-wrap">
+                          <table className="data-table" style={{ minWidth: '420px' }}>
+                            <thead>
+                              <tr>
+                                <th>Date</th>
+                                <th>Points Redeemed</th>
+                                <th>Payout Value</th>
+                                <th>Mode &amp; Note</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {k.redemptions.map((r) => (
+                                <tr key={r.id}>
+                                  <td>{new Date(r.createdAt).toLocaleDateString('en-IN')}</td>
+                                  <td>{r.pointsRedeemed} pts</td>
+                                  <td><strong>{formatINR(r.payoutAmount)}</strong></td>
+                                  <td>{r.mode}{r.note ? ` — ${r.note}` : ''}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Redeem / Payout Modal */}
+      {redeemTarget && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(16, 24, 20, 0.58)',
+            zIndex: 85,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '14px',
+          }}
+          onClick={() => setRedeemTarget(null)}
+        >
+          <div
+            className="card-box"
+            style={{ width: '100%', maxWidth: '460px', boxShadow: 'var(--shadow-lg)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+              <h3 style={{ fontSize: '1.12rem' }}>Pay / Redeem Karigar Points</h3>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setRedeemTarget(null)}>
+                <CloseIcon size={18} />
+              </button>
+            </div>
+
+            <div className="alert alert-success" style={{ marginBottom: '12px' }}>
+              Karigar: <strong>{redeemTarget.name}</strong> ({redeemTarget.trade})
+              <br />
+              Unlocked Balance: <strong>{redeemTarget.availablePoints} pts</strong> ({formatINR(redeemTarget.availableRupees)})
+            </div>
+
+            <form onSubmit={handleConfirmRedeem} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                <div className="form-field">
+                  <label>Points to Redeem *</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max={redeemTarget.availablePoints}
+                    className="input-control"
+                    value={redeemPts}
+                    onChange={(e) => {
+                      setRedeemPts(e.target.value);
+                      setRedeemRs(String(Math.round((Number(e.target.value) || 0) / ptsPerRs)));
+                    }}
+                  />
+                </div>
+                <div className="form-field">
+                  <label>Payout Value (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="input-control"
+                    value={redeemRs}
+                    onChange={(e) => setRedeemRs(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="form-field">
+                <label>Redemption Mode</label>
+                <select
+                  className="select-control"
+                  value={redeemMode}
+                  onChange={(e) => setRedeemMode(e.target.value)}
+                >
+                  <option value="Cash">Cash Payout (Auto-adds to Cash Book)</option>
+                  <option value="UPI / Bank">UPI / Bank Transfer (Auto-adds to Cash Book)</option>
+                  <option value="Tools / Gift">Tools / Gift Given</option>
+                  <option value="Khata Adjust">Adjust Against Personal Khata</option>
+                </select>
+              </div>
+
+              <div className="form-field">
+                <label>Note (optional)</label>
+                <input
+                  className="input-control"
+                  placeholder="e.g., Diwali settlement, Roller + Brush gift"
+                  value={redeemNote}
+                  onChange={(e) => setRedeemNote(e.target.value)}
+                />
+              </div>
+
+              <div style={{ display: 'flex', gap: '10px', marginTop: '4px' }}>
+                <button type="submit" className="btn btn-primary btn-full" disabled={savingRedeem}>
+                  {savingRedeem ? 'Saving...' : 'Confirm Redemption'}
+                </button>
+                <button type="button" className="btn btn-secondary" onClick={() => setRedeemTarget(null)}>
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

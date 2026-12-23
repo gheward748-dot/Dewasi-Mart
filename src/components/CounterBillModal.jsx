@@ -11,6 +11,8 @@ import { CloseIcon } from './Icons';
 export default function CounterBillModal({
   products,
   orders = [],
+  karigars = [],
+  onQuickAddKarigar,
   onClose,
   onCreateBill,
   showToast,
@@ -20,6 +22,13 @@ export default function CounterBillModal({
   const [custAddress, setCustAddress] = useState('');
   const [custVillage, setCustVillage] = useState('Jojawar');
   const [custPincode, setCustPincode] = useState('306022');
+
+  const [selectedKarigarId, setSelectedKarigarId] = useState('');
+  const [showQuickKarigar, setShowQuickKarigar] = useState(false);
+  const [qkName, setQkName] = useState('');
+  const [qkPhone, setQkPhone] = useState('');
+  const [qkTrade, setQkTrade] = useState('Painter');
+  const [savingQk, setSavingQk] = useState(false);
 
   const [itemSearch, setItemSearch] = useState('');
   const [highlightIdx, setHighlightIdx] = useState(0);
@@ -97,7 +106,31 @@ export default function CounterBillModal({
     searchInputRef.current?.focus();
   };
 
-  // Expand products that have Pack / Size Options into selectable POS options
+  const handleQuickAddKarigar = async () => {
+    if (!qkName.trim()) {
+      showToast('Enter painter or plumber name.');
+      return;
+    }
+    if (!onQuickAddKarigar) return;
+    setSavingQk(true);
+    try {
+      const saved = await onQuickAddKarigar({
+        name: qkName.trim(),
+        phone: qkPhone.trim(),
+        trade: qkTrade,
+        notes: '',
+      });
+      if (saved?.id) {
+        setSelectedKarigarId(saved.id);
+      }
+      setQkName('');
+      setQkPhone('');
+      setShowQuickKarigar(false);
+    } finally {
+      setSavingQk(false);
+    }
+  };
+
   const matchingCatalog = useMemo(() => {
     const q = itemSearch.trim().toLowerCase();
     if (!q) return [];
@@ -413,7 +446,8 @@ export default function CounterBillModal({
           notes: notes.trim(),
         },
         deductStock,
-        openPdfAfter
+        openPdfAfter,
+        selectedKarigarId
       );
       setShowCustomerPreview(false);
     } catch (err) {
@@ -1129,6 +1163,85 @@ export default function CounterBillModal({
               </span>
               {payPreset !== 'pending' && (
                 <span>{formatINR(balanceDue > 0 ? balanceDue : changeToReturn)}</span>
+              )}
+            </div>
+
+            {/* Private Karigar Selector (Never Shown on Customer Bill) */}
+            <div
+              style={{
+                background: 'var(--surface)',
+                border: '1px dashed var(--border-strong)',
+                borderRadius: '6px',
+                padding: '7px 8px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)' }}>
+                  Painter / Plumber (Private &bull; Not on Bill)
+                </span>
+                {onQuickAddKarigar && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ fontSize: '0.72rem', padding: '1px 6px', color: 'var(--green-dark)' }}
+                    onClick={() => setShowQuickKarigar(!showQuickKarigar)}
+                  >
+                    {showQuickKarigar ? 'Close' : '+ New'}
+                  </button>
+                )}
+              </div>
+
+              <select
+                className="select-control"
+                style={{ width: '100%', padding: '5px 8px', fontSize: '0.8rem' }}
+                value={selectedKarigarId}
+                onChange={(e) => setSelectedKarigarId(e.target.value)}
+              >
+                <option value="">None (Direct Customer)</option>
+                {karigars.map((k) => (
+                  <option key={k.id} value={k.id}>
+                    {k.name} ({k.trade})
+                  </option>
+                ))}
+              </select>
+
+              {showQuickKarigar && (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px', marginTop: '6px' }}>
+                  <input
+                    className="input-control"
+                    style={{ padding: '4px 6px', fontSize: '0.76rem' }}
+                    placeholder="Name *"
+                    value={qkName}
+                    onChange={(e) => setQkName(e.target.value)}
+                  />
+                  <input
+                    className="input-control"
+                    style={{ padding: '4px 6px', fontSize: '0.76rem' }}
+                    placeholder="Phone"
+                    maxLength={10}
+                    value={qkPhone}
+                    onChange={(e) => setQkPhone(e.target.value)}
+                  />
+                  <select
+                    className="select-control"
+                    style={{ padding: '4px 6px', fontSize: '0.76rem' }}
+                    value={qkTrade}
+                    onChange={(e) => setQkTrade(e.target.value)}
+                  >
+                    <option value="Painter">Painter</option>
+                    <option value="Plumber">Plumber</option>
+                    <option value="Mason">Mason</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    style={{ padding: '4px 6px', fontSize: '0.74rem' }}
+                    disabled={savingQk}
+                    onClick={handleQuickAddKarigar}
+                  >
+                    {savingQk ? '...' : 'Save'}
+                  </button>
+                </div>
               )}
             </div>
 

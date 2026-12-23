@@ -140,7 +140,7 @@ export const dataService = {
     try {
       await setDoc(doc(db, 'inventorySnapshots', todayYmd), snapshot);
     } catch {
-      // Cloud rule for inventorySnapshots not added yet — local snapshot still works safely
+      // Cloud rule for inventorySnapshots not added yet — local snapshot still works
     }
 
     return this.getInventorySnapshots();
@@ -288,14 +288,42 @@ export const dataService = {
       let hasStockChanges = false;
       snap.docs.forEach((d) => {
         const prod = d.data();
-        const sold = (billPayload.items || [])
-          .filter((i) => i.productId === d.id)
-          .reduce((sum, i) => sum + Number(i.quantity || 0), 0);
-        if (sold > 0) {
-          hasStockChanges = true;
-          batch.update(doc(db, 'products', d.id), {
-            stock: Math.max(0, Number(prod.stock || 0) - sold),
+        if (Array.isArray(prod.variants) && prod.variants.length > 0) {
+          let varChanged = false;
+          const updatedVariants = prod.variants.map((v) => {
+            const varSold = (billPayload.items || [])
+              .filter((i) => i.productId === d.id && i.variantId === v.id)
+              .reduce((sum, i) => sum + Number(i.quantity || 0), 0);
+            if (varSold > 0) {
+              varChanged = true;
+              return { ...v, stock: Math.max(0, Number(v.stock || 0) - varSold) };
+            }
+            return v;
           });
+          const baseSold = (billPayload.items || [])
+            .filter((i) => i.productId === d.id && !i.variantId)
+            .reduce((sum, i) => sum + Number(i.quantity || 0), 0);
+          if (varChanged || baseSold > 0) {
+            hasStockChanges = true;
+            const totalVarStock = updatedVariants.reduce(
+              (sum, v) => sum + Math.max(0, Number(v.stock || 0)),
+              0
+            );
+            batch.update(doc(db, 'products', d.id), {
+              variants: updatedVariants,
+              stock: varChanged ? totalVarStock : Math.max(0, Number(prod.stock || 0) - baseSold),
+            });
+          }
+        } else {
+          const sold = (billPayload.items || [])
+            .filter((i) => i.productId === d.id)
+            .reduce((sum, i) => sum + Number(i.quantity || 0), 0);
+          if (sold > 0) {
+            hasStockChanges = true;
+            batch.update(doc(db, 'products', d.id), {
+              stock: Math.max(0, Number(prod.stock || 0) - sold),
+            });
+          }
         }
       });
       if (hasStockChanges) {
@@ -445,6 +473,96 @@ export const dataService = {
   async deleteExpense(entryId) {
     await deleteDoc(doc(db, 'expenses', entryId));
     return this.getExpenses();
+  },
+
+  // --- PRIVATE KARIGAR (PAINTER & PLUMBER) LOYALTY (ADMIN-ONLY) ---
+  async getKarigars() {
+    try {
+      const snap = await getDocs(collection(db, 'karigars'));
+      return snap.docs
+        .map((d) => ({ ...d.data(), id: d.id }))
+        .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    } catch {
+      return [];
+    }
+  },
+
+  async saveKarigar(karigar) {
+    const id = karigar.id || `KAR-${Date.now()}`;
+    const payload = {
+      ...karigar,
+      id,
+      createdAt: karigar.createdAt || new Date().toISOString(),
+    };
+    await setDoc(doc(db, 'karigars', id), payload);
+    return { saved: payload, karigars: await this.getKarigars() };
+  },
+
+  async deleteKarigar(karigarId) {
+    await deleteDoc(doc(db, 'karigars', karigarId));
+    return this.getKarigars();
+  },
+
+  async getKarigarPoints() {
+    try {
+      const q = query(collection(db, 'karigarPoints'), orderBy('createdAt', 'desc'));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+    } catch {
+      return [];
+    }
+  },
+
+  async saveKarigarPointEntry(entry) {
+    const id = entry.id || `KP-${Date.now()}`;
+    const payload = {
+      ...entry,
+      id,
+      createdAt: entry.createdAt || new Date().toISOString(),
+    };
+    await setDoc(doc(db, 'karigarPoints', id), payload);
+    return this.getKarigarPoints();
+  },
+
+  async deleteKarigarPointEntry(entryId) {
+    await deleteDoc(doc(db, 'karigarPoints', entryId));
+    return this.getKarigarPoints();
+  },
+
+  async getKarigarRedemptions() {
+    try {
+      const q = query(collection(db, 'karigarRedemptions'), orderBy('createdAt', 'desc'));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+    } catch {
+      return [];
+    }
+  },
+
+  async saveKarigarRedemption(redemption) {
+    const id = redemption.id || `KR-${Date.now()}`;
+    const payload = {
+      ...redemption,
+      id,
+      createdAt: redemption.createdAt || new Date().toISOString(),
+    };
+    await setDoc(doc(db, 'karigarRedemptions', id), payload);
+    return this.getKarigarRedemptions();
+  },
+
+  async getLoyaltySettings() {
+    try {
+      const snap = await getDoc(doc(db, 'settings', 'loyalty'));
+      return snap.exists() ? snap.data() : null;
+    } catch {
+      return null;
+    }
+  },
+
+  async saveLoyaltySettings(settings) {
+    const payload = { ...settings, updatedAt: new Date().toISOString() };
+    await setDoc(doc(db, 'settings', 'loyalty'), payload, { merge: true });
+    return payload;
   },
 
   async getOwnerSecuritySettings() {

@@ -9,6 +9,10 @@ import {
 import { auth, googleProvider } from '../services/firebase';
 import { dataService } from '../services/dataService';
 import { CATEGORIES, PAINT_SUBCATEGORIES } from '../data/demoData';
+import {
+  calculateBillKarigarReward,
+  DEFAULT_LOYALTY_SETTINGS,
+} from '../utils/karigarLoyalty';
 
 const StoreContext = createContext(null);
 
@@ -79,6 +83,10 @@ export function StoreProvider({ children }) {
   const [adminReturns, setAdminReturns] = useState([]);
   const [adminExpenses, setAdminExpenses] = useState([]);
   const [inventorySnapshots, setInventorySnapshots] = useState([]);
+  const [karigars, setKarigars] = useState([]);
+  const [karigarPoints, setKarigarPoints] = useState([]);
+  const [karigarRedemptions, setKarigarRedemptions] = useState([]);
+  const [loyaltySettings, setLoyaltySettings] = useState(DEFAULT_LOYALTY_SETTINGS);
   const [accountingSettings, setAccountingSettings] = useState(DEFAULT_ACCOUNTING);
 
   const [adminUser, setAdminUser] = useState(null);
@@ -182,21 +190,43 @@ export function StoreProvider({ children }) {
 
   const loadAdminSuiteData = async () => {
     try {
-      const [loadedOrders, loadedPurchases, loadedReturns, loadedExpenses, sec, acct, latestProds] =
-        await Promise.all([
-          dataService.getOrders(),
-          dataService.getPurchases(),
-          dataService.getReturns(),
-          dataService.getExpenses(),
-          dataService.getOwnerSecuritySettings(),
-          dataService.getAccountingSettings(),
-          dataService.getProducts(),
-        ]);
+      const [
+        loadedOrders,
+        loadedPurchases,
+        loadedReturns,
+        loadedExpenses,
+        sec,
+        acct,
+        latestProds,
+        loadedKarigars,
+        loadedKarigarPts,
+        loadedKarigarReds,
+        loyalCfg,
+      ] = await Promise.all([
+        dataService.getOrders(),
+        dataService.getPurchases(),
+        dataService.getReturns(),
+        dataService.getExpenses(),
+        dataService.getOwnerSecuritySettings(),
+        dataService.getAccountingSettings(),
+        dataService.getProducts(),
+        dataService.getKarigars(),
+        dataService.getKarigarPoints(),
+        dataService.getKarigarRedemptions(),
+        dataService.getLoyaltySettings(),
+      ]);
+
       setAdminOrders(loadedOrders);
       setAdminPurchases(loadedPurchases);
       setAdminReturns(loadedReturns);
       setAdminExpenses(loadedExpenses);
       setProducts(latestProds);
+      setKarigars(loadedKarigars);
+      setKarigarPoints(loadedKarigarPts);
+      setKarigarRedemptions(loadedKarigarReds);
+      if (loyalCfg) {
+        setLoyaltySettings({ ...DEFAULT_LOYALTY_SETTINGS, ...loyalCfg });
+      }
 
       const snaps = await dataService.saveTodayInventorySnapshot(latestProds);
       setInventorySnapshots(snaps);
@@ -268,6 +298,9 @@ export function StoreProvider({ children }) {
           setAdminReturns([]);
           setAdminExpenses([]);
           setInventorySnapshots([]);
+          setKarigars([]);
+          setKarigarPoints([]);
+          setKarigarRedemptions([]);
           setOwnerUnlockedUntil(0);
         }
       } else {
@@ -276,6 +309,9 @@ export function StoreProvider({ children }) {
         setAdminReturns([]);
         setAdminExpenses([]);
         setInventorySnapshots([]);
+        setKarigars([]);
+        setKarigarPoints([]);
+        setKarigarRedemptions([]);
         setOwnerUnlockedUntil(0);
         setOrders(dataService.loadMyOrders());
         setCustomerProfile(dataService.loadCustomerProfile());
@@ -635,13 +671,104 @@ export function StoreProvider({ children }) {
     showToast('Payment recorded to Khata!');
   };
 
-  const createCounterBillAdmin = async (billPayload, deductStock = true) => {
+  const awardKarigarPointsAdmin = async (order, karigar, productsList = products) => {
+    const calc = calculateBillKarigarReward({
+      order,
+      products: productsList,
+      returns: adminReturns,
+      loyaltySettings,
+    });
+    const updatedPoints = await dataService.saveKarigarPointEntry({
+      karigarId: karigar.id,
+      karigarName: karigar.name,
+      karigarPhone: karigar.phone || '-',
+      trade: karigar.trade || 'Painter',
+      orderId: order.id,
+      orderDate: order.createdAt,
+      billTotal: order.total,
+      billProfit: calc.billProfit,
+      rewardPctUsed: loyaltySettings.defaultProfitPct,
+      pointsPerRupeeUsed: loyaltySettings.pointsPerRupee,
+      pointsEarned: calc.points,
+    });
+    setKarigarPoints(updatedPoints);
+    showToast(`Privately tagged ${karigar.name} (${calc.points} pts)`);
+  };
+
+  const saveKarigarAdmin = async (karigar) => {
+    const { saved, karigars: updated } = await dataService.saveKarigar(karigar);
+    setKarigars(updated);
+    showToast(`Saved ${saved.name} (${saved.trade})`);
+    return saved;
+  };
+
+  const deleteKarigarAdmin = async (karigarId) => {
+    const updated = await dataService.deleteKarigar(karigarId);
+    setKarigars(updated);
+    showToast('Karigar removed');
+  };
+
+  const deleteKarigarPointAdmin = async (entryId) => {
+    const updated = await dataService.deleteKarigarPointEntry(entryId);
+    setKarigarPoints(updated);
+    showToast('Points entry deleted');
+  };
+
+  const redeemKarigarPointsAdmin = async ({
+    karigar,
+    pointsRedeemed,
+    payoutAmount,
+    mode,
+    note,
+  }) => {
+    const updatedReds = await dataService.saveKarigarRedemption({
+      karigarId: karigar.id,
+      karigarName: karigar.name,
+      pointsRedeemed,
+      payoutAmount,
+      mode,
+      note,
+    });
+    setKarigarRedemptions(updatedReds);
+
+    if ((mode === 'Cash' || mode === 'UPI / Bank') && Number(payoutAmount) > 0) {
+      const updatedExp = await dataService.saveExpense({
+        type: 'Expense',
+        category: 'Karigar Loyalty Reward',
+        mode,
+        amount: Number(payoutAmount),
+        note: `Karigar reward paid to ${karigar.name} (${pointsRedeemed} pts)${note ? ' — ' + note : ''}`,
+      });
+      setAdminExpenses(updatedExp);
+    }
+    showToast(`Redeemed ${pointsRedeemed} pts for ${karigar.name}`);
+  };
+
+  const saveLoyaltySettingsAdmin = async (nextSettings) => {
+    const saved = await dataService.saveLoyaltySettings(nextSettings);
+    setLoyaltySettings({ ...DEFAULT_LOYALTY_SETTINGS, ...saved });
+    showToast('Loyalty points settings saved!');
+  };
+
+  const createCounterBillAdmin = async (billPayload, deductStock = true, karigarId = '') => {
     const { newOrder, orders: updatedOrders, products: updatedProducts } =
       await dataService.createCounterBill(billPayload, deductStock);
     setAdminOrders(updatedOrders);
     setProducts(updatedProducts);
     const snaps = await dataService.saveTodayInventorySnapshot(updatedProducts);
     setInventorySnapshots(snaps);
+
+    if (karigarId) {
+      const karigar = karigars.find((k) => k.id === karigarId);
+      if (karigar) {
+        try {
+          await awardKarigarPointsAdmin(newOrder, karigar, updatedProducts);
+        } catch (err) {
+          console.error('Private karigar points save failed:', err);
+        }
+      }
+    }
+
     showToast(`Counter bill ${newOrder.id} saved!`);
     return newOrder;
   };
@@ -722,6 +849,10 @@ export function StoreProvider({ children }) {
     adminReturns,
     adminExpenses,
     inventorySnapshots,
+    karigars,
+    karigarPoints,
+    karigarRedemptions,
+    loyaltySettings,
     accountingSettings,
     adminUser,
     customerUser,
@@ -772,6 +903,12 @@ export function StoreProvider({ children }) {
     updateOrderStatusAdmin,
     updateOrderDetailsAdmin,
     recordKhataPaymentsAdmin,
+    awardKarigarPointsAdmin,
+    saveKarigarAdmin,
+    deleteKarigarAdmin,
+    deleteKarigarPointAdmin,
+    redeemKarigarPointsAdmin,
+    saveLoyaltySettingsAdmin,
     createCounterBillAdmin,
     deleteOrderAdmin,
     createPurchaseAdmin,

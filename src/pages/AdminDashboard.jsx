@@ -12,6 +12,7 @@ import CounterBillModal from '../components/CounterBillModal';
 import KhataTab from '../components/KhataTab';
 import CashBookTab from '../components/CashBookTab';
 import ReportsTab from '../components/ReportsTab';
+import KarigarLoyaltyTab from '../components/KarigarLoyaltyTab';
 import QrGeneratorModal from '../components/QrGeneratorModal';
 import OwnerLockModal from '../components/OwnerLockModal';
 import PaintCalculatorModal from '../components/PaintCalculatorModal';
@@ -103,6 +104,10 @@ export default function AdminDashboard() {
     adminReturns,
     adminExpenses,
     inventorySnapshots,
+    karigars,
+    karigarPoints,
+    karigarRedemptions,
+    loyaltySettings,
     accountingSettings,
     adminUser,
     authLoading,
@@ -119,6 +124,12 @@ export default function AdminDashboard() {
     updateOrderStatusAdmin,
     updateOrderDetailsAdmin,
     recordKhataPaymentsAdmin,
+    awardKarigarPointsAdmin,
+    saveKarigarAdmin,
+    deleteKarigarAdmin,
+    deleteKarigarPointAdmin,
+    redeemKarigarPointsAdmin,
+    saveLoyaltySettingsAdmin,
     createCounterBillAdmin,
     deleteOrderAdmin,
     createPurchaseAdmin,
@@ -603,8 +614,13 @@ export default function AdminDashboard() {
     });
   };
 
-  const handleCreateCounterBill = async (billPayload, deductStock, openPdfAfter = true) => {
-    const created = await createCounterBillAdmin(billPayload, deductStock);
+  const handleCreateCounterBill = async (
+    billPayload,
+    deductStock,
+    openPdfAfter = true,
+    karigarId = ''
+  ) => {
+    const created = await createCounterBillAdmin(billPayload, deductStock, karigarId);
     setShowCounterBill(false);
     setActiveTab('orders');
     if (openPdfAfter) {
@@ -746,6 +762,7 @@ export default function AdminDashboard() {
     inventory: { title: 'Inventory & Stock Value', sub: 'Track stock levels, alerts & 1-click stock valuation' },
     cashbook: { title: 'Cash Book, Purchases & Returns', sub: 'Track Cash Drawer, UPI Bank, supplier purchases & returns' },
     reports: { title: 'Reports & Balance Sheet', sub: 'GMROI Insights, Trading P&L, Balance Sheet & CA PDF Export' },
+    karigar: { title: 'Karigar Loyalty (Painters & Plumbers)', sub: 'Private profit-based points, Udhaar pending lock & redemptions' },
   };
 
   const currentMeta = TAB_TITLES[activeTab] || TAB_TITLES.orders;return (
@@ -970,6 +987,20 @@ export default function AdminDashboard() {
           >
             <span>9. Category Images</span>
           </button>
+
+          <button
+            type="button"
+            className={`suite-nav-btn ${activeTab === 'karigar' ? 'active' : ''}`}
+            onClick={() =>
+              requireOwnerAuth('View Karigar Loyalty & Profit Points', () => {
+                loadAdminOrders();
+                setActiveTab('karigar');
+              })
+            }
+          >
+            <span>10. Karigar Loyalty</span>
+            {!isOwnerUnlocked && <span className="suite-nav-pill">Lock</span>}
+          </button>
         </nav>
 
         <div
@@ -989,7 +1020,9 @@ export default function AdminDashboard() {
             onClick={() => {
               if (isOwnerUnlocked) {
                 lockOwnerAccess();
-                if (activeTab === 'reports') setActiveTab('orders');
+                if (activeTab === 'reports' || activeTab === 'karigar') {
+                  setActiveTab('orders');
+                }
               } else {
                 requireOwnerAuth('Unlock Owner Mode', () => {});
               }
@@ -1247,7 +1280,7 @@ export default function AdminDashboard() {
                     onChange={(e) => setEditingForm({ ...editingForm, gstRate: e.target.value })}
                   >
                     <option value="">Not Set</option>
-                    <option value="0">0% (Exempt)</option>
+                    <option value="0">0% (Exempt / Composition)</option>
                     <option value="5">5% GST</option>
                     <option value="12">12% GST</option>
                     <option value="18">18% GST</option>
@@ -2021,6 +2054,26 @@ export default function AdminDashboard() {
             showToast={showToast}
           />
         )}
+
+        {activeTab === 'karigar' && (
+          <KarigarLoyaltyTab
+            karigars={karigars}
+            karigarPoints={karigarPoints}
+            karigarRedemptions={karigarRedemptions}
+            loyaltySettings={loyaltySettings}
+            orders={adminOrders}
+            products={products}
+            returns={adminReturns}
+            categoriesList={categoriesList}
+            onSaveKarigar={saveKarigarAdmin}
+            onDeleteKarigar={deleteKarigarAdmin}
+            onAwardBillPoints={awardKarigarPointsAdmin}
+            onDeletePointEntry={deleteKarigarPointAdmin}
+            onRedeemPoints={redeemKarigarPointsAdmin}
+            onSaveLoyaltySettings={saveLoyaltySettingsAdmin}
+            showToast={showToast}
+          />
+        )}
       </main>
 
       {activeBillOrder && (
@@ -2036,6 +2089,8 @@ export default function AdminDashboard() {
         <CounterBillModal
           products={products}
           orders={adminOrders}
+          karigars={karigars}
+          onQuickAddKarigar={saveKarigarAdmin}
           onClose={() => setShowCounterBill(false)}
           onCreateBill={handleCreateCounterBill}
           showToast={showToast}
