@@ -7,6 +7,8 @@ export default function AccountPage() {
     customerProfile,
     customerUser,
     authLoading,
+    karigarMyPortal,
+    karigarMyRegistration,
     loginWithGoogle,
     loginWithPhone,
     registerWithPhone,
@@ -155,7 +157,6 @@ export default function AccountPage() {
               </div>
             )}
 
-            {/* Google 1-Tap Sign In */}
             <button
               type="button"
               className="btn btn-secondary btn-full"
@@ -243,6 +244,7 @@ export default function AccountPage() {
                   id="acc-phone"
                   className="input-control"
                   type="tel"
+                  inputMode="numeric"
                   maxLength={10}
                   placeholder="10-digit phone number"
                   value={phone}
@@ -275,6 +277,42 @@ export default function AccountPage() {
                 </p>
               </div>
             </form>
+          </div>
+        )}
+
+        {/* Visible ONLY to Admin-approved / registered Karigars — hidden from normal customers */}
+        {customerUser && (karigarMyPortal || karigarMyRegistration) && (
+          <div
+            className="card-box"
+            style={{
+              marginBottom: '22px',
+              borderColor: 'var(--green)',
+              display: 'flex',
+              flexWrap: 'wrap',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '12px',
+            }}
+          >
+            <div>
+              <strong style={{ fontSize: '1.05rem', color: 'var(--green-dark)' }}>
+                Karigar Partner Portal ({karigarMyPortal?.trade || karigarMyRegistration?.trade})
+              </strong>
+              <div style={{ fontSize: '0.86rem', color: 'var(--text-muted)', marginTop: '2px' }}>
+                {karigarMyPortal
+                  ? `Unlocked Balance: ${karigarMyPortal.availablePoints || 0} pts (${formatINR(
+                      karigarMyPortal.availableRupees || 0
+                    )})`
+                  : `Status: ${karigarMyRegistration?.status || 'Pending Admin Approval'}`}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => navigate('karigar')}
+            >
+              Open Karigar Portal &rarr;
+            </button>
           </div>
         )}
 

@@ -10,6 +10,7 @@ import { auth, googleProvider } from '../services/firebase';
 import { dataService } from '../services/dataService';
 import { CATEGORIES, PAINT_SUBCATEGORIES } from '../data/demoData';
 import {
+  buildKarigarSummaries,
   calculateBillKarigarReward,
   DEFAULT_LOYALTY_SETTINGS,
 } from '../utils/karigarLoyalty';
@@ -26,13 +27,7 @@ export const formatINR = (amount) =>
 export const FREE_DELIVERY_THRESHOLD = 1999;
 export const DEMO_DELIVERY_CHARGE = 99;
 
-const EMPTY_PROFILE = {
-  name: '',
-  phone: '',
-  address: '',
-  village: '',
-  pincode: '',
-};
+const EMPTY_PROFILE = { name: '', phone: '', address: '', village: '', pincode: '' };
 
 const DEFAULT_ACCOUNTING = {
   openingCash: 0,
@@ -54,6 +49,7 @@ export const authEmailToPhone = (email = '') =>
 function parseHash() {
   const hash = window.location.hash || '';
   if (hash === '#/admin') return { route: 'admin', productId: null };
+  if (hash === '#/karigar') return { route: 'karigar', productId: null };
   if (hash === '#/orders') return { route: 'account', productId: null };
   if (hash === '#/checkout') return { route: 'checkout', productId: null };
   if (hash === '#/catalog') return { route: 'catalog', productId: null };
@@ -65,6 +61,7 @@ function parseHash() {
 
 function routeToHash(nextRoute, productId) {
   if (nextRoute === 'admin') return '#/admin';
+  if (nextRoute === 'karigar') return '#/karigar';
   if (nextRoute === 'account') return '#/orders';
   if (nextRoute === 'checkout') return '#/checkout';
   if (nextRoute === 'catalog') return '#/catalog';
@@ -83,12 +80,19 @@ export function StoreProvider({ children }) {
   const [adminReturns, setAdminReturns] = useState([]);
   const [adminExpenses, setAdminExpenses] = useState([]);
   const [inventorySnapshots, setInventorySnapshots] = useState([]);
+
   const [karigars, setKarigars] = useState([]);
   const [karigarPoints, setKarigarPoints] = useState([]);
   const [karigarRedemptions, setKarigarRedemptions] = useState([]);
+  const [karigarRegistrations, setKarigarRegistrations] = useState([]);
+  const [karigarRedeemRequests, setKarigarRedeemRequests] = useState([]);
   const [loyaltySettings, setLoyaltySettings] = useState(DEFAULT_LOYALTY_SETTINGS);
-  const [accountingSettings, setAccountingSettings] = useState(DEFAULT_ACCOUNTING);
 
+  const [karigarMyRegistration, setKarigarMyRegistration] = useState(null);
+  const [karigarMyPortal, setKarigarMyPortal] = useState(null);
+  const [karigarMyRequests, setKarigarMyRequests] = useState([]);
+
+  const [accountingSettings, setAccountingSettings] = useState(DEFAULT_ACCOUNTING);
   const [adminUser, setAdminUser] = useState(null);
   const [customerUser, setCustomerUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -141,9 +145,7 @@ export function StoreProvider({ children }) {
     }));
   }, [storefrontMedia]);
 
-  const showToast = (message) => {
-    setToast(message);
-  };
+  const showToast = (message) => setToast(message);
 
   useEffect(() => {
     if (!toast) return;
@@ -155,13 +157,64 @@ export function StoreProvider({ children }) {
     const onHashChange = () => {
       const parsed = parseHash();
       setRoute(parsed.route);
-      if (parsed.productId) {
-        setSelectedProductId(parsed.productId);
-      }
+      if (parsed.productId) setSelectedProductId(parsed.productId);
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
+
+  const syncApprovedKarigarPortals = async (overrides = {}) => {
+    const nextKarigars = overrides.karigars ?? karigars;
+    const nextPoints = overrides.karigarPoints ?? karigarPoints;
+    const nextReds = overrides.karigarRedemptions ?? karigarRedemptions;
+    const nextOrders = overrides.orders ?? adminOrders;
+    const nextProds = overrides.products ?? products;
+    const nextReturns = overrides.returns ?? adminReturns;
+    const nextSettings = overrides.loyaltySettings ?? loyaltySettings;
+
+    const approvedKarigars = nextKarigars.filter((k) => Boolean(k.approvedUid));
+    if (approvedKarigars.length === 0) return;
+
+    const summaries = buildKarigarSummaries({
+      karigars: nextKarigars,
+      karigarPoints: nextPoints,
+      karigarRedemptions: nextReds,
+      orders: nextOrders,
+      products: nextProds,
+      returns: nextReturns,
+      loyaltySettings: nextSettings,
+    });
+
+    const ptsPerRs = Math.max(0.01, Number(nextSettings?.pointsPerRupee ?? 1) || 1);
+
+    await Promise.all(
+      summaries
+        .filter((k) => Boolean(k.approvedUid))
+        .map((k) =>
+          dataService
+            .saveKarigarPortal(k.approvedUid, {
+              uid: k.approvedUid,
+              karigarId: k.id,
+              name: k.name,
+              trade: k.trade || 'Painter',
+              unlockedPoints: k.unlockedPoints,
+              pendingPoints: k.pendingPoints,
+              redeemedPoints: k.redeemedPoints,
+              availablePoints: k.availablePoints,
+              availableRupees: k.availableRupees,
+              totalPayoutRupees: k.totalPayoutRupees,
+              ptsPerRs,
+              entries: k.entries.map((e) => ({
+                ref: e.orderId,
+                date: e.orderDate,
+                points: e.effectivePoints,
+                status: e.effectiveStatus,
+              })),
+            })
+            .catch(() => {})
+        )
+    );
+  };
 
   const loadInitialData = async () => {
     setLoading(true);
@@ -188,6 +241,22 @@ export function StoreProvider({ children }) {
     }
   };
 
+  const loadKarigarPortalData = async (uid) => {
+    if (!uid) return;
+    try {
+      const [reg, portal, reqs] = await Promise.all([
+        dataService.getMyKarigarRegistration(uid),
+        dataService.getMyKarigarPortal(uid),
+        dataService.getMyKarigarRedeemRequests(uid),
+      ]);
+      setKarigarMyRegistration(reg);
+      setKarigarMyPortal(portal);
+      setKarigarMyRequests(reqs);
+    } catch (err) {
+      console.error('Karigar portal load error:', err);
+    }
+  };
+
   const loadAdminSuiteData = async () => {
     try {
       const [
@@ -202,6 +271,8 @@ export function StoreProvider({ children }) {
         loadedKarigarPts,
         loadedKarigarReds,
         loyalCfg,
+        loadedRegs,
+        loadedReqs,
       ] = await Promise.all([
         dataService.getOrders(),
         dataService.getPurchases(),
@@ -214,6 +285,8 @@ export function StoreProvider({ children }) {
         dataService.getKarigarPoints(),
         dataService.getKarigarRedemptions(),
         dataService.getLoyaltySettings(),
+        dataService.getAllKarigarRegistrations(),
+        dataService.getAllKarigarRedeemRequests(),
       ]);
 
       setAdminOrders(loadedOrders);
@@ -224,12 +297,26 @@ export function StoreProvider({ children }) {
       setKarigars(loadedKarigars);
       setKarigarPoints(loadedKarigarPts);
       setKarigarRedemptions(loadedKarigarReds);
-      if (loyalCfg) {
-        setLoyaltySettings({ ...DEFAULT_LOYALTY_SETTINGS, ...loyalCfg });
-      }
+      setKarigarRegistrations(loadedRegs);
+      setKarigarRedeemRequests(loadedReqs);
+
+      const activeSettings = loyalCfg
+        ? { ...DEFAULT_LOYALTY_SETTINGS, ...loyalCfg }
+        : DEFAULT_LOYALTY_SETTINGS;
+      setLoyaltySettings(activeSettings);
 
       const snaps = await dataService.saveTodayInventorySnapshot(latestProds);
       setInventorySnapshots(snaps);
+
+      await syncApprovedKarigarPortals({
+        karigars: loadedKarigars,
+        karigarPoints: loadedKarigarPts,
+        karigarRedemptions: loadedKarigarReds,
+        orders: loadedOrders,
+        products: latestProds,
+        returns: loadedReturns,
+        loyaltySettings: activeSettings,
+      });
 
       if (sec?.ownerPassword) {
         setOwnerPasswordSet(true);
@@ -238,9 +325,7 @@ export function StoreProvider({ children }) {
         setOwnerPasswordSet(false);
         setStoredOwnerPassword('');
       }
-      if (acct) {
-        setAccountingSettings({ ...DEFAULT_ACCOUNTING, ...acct });
-      }
+      if (acct) setAccountingSettings({ ...DEFAULT_ACCOUNTING, ...acct });
     } catch (err) {
       console.error('Admin suite load error:', err);
       showToast('Could not load all admin cloud records. Check Firestore Rules.');
@@ -262,7 +347,6 @@ export function StoreProvider({ children }) {
       cloudOrders = await dataService.getCustomerOrders(user.uid);
     } catch (err) {
       console.error('Customer orders cloud error:', err);
-      showToast('Could not sync cloud orders. Please check Firestore Rules.');
     }
 
     const nextProfile = {
@@ -289,7 +373,7 @@ export function StoreProvider({ children }) {
       setCustomerUser(user || null);
 
       if (user) {
-        await loadCustomerCloudData(user);
+        await Promise.all([loadCustomerCloudData(user), loadKarigarPortalData(user.uid)]);
         if (isAdmin) {
           await loadAdminSuiteData();
         } else {
@@ -301,6 +385,8 @@ export function StoreProvider({ children }) {
           setKarigars([]);
           setKarigarPoints([]);
           setKarigarRedemptions([]);
+          setKarigarRegistrations([]);
+          setKarigarRedeemRequests([]);
           setOwnerUnlockedUntil(0);
         }
       } else {
@@ -312,6 +398,11 @@ export function StoreProvider({ children }) {
         setKarigars([]);
         setKarigarPoints([]);
         setKarigarRedemptions([]);
+        setKarigarRegistrations([]);
+        setKarigarRedeemRequests([]);
+        setKarigarMyRegistration(null);
+        setKarigarMyPortal(null);
+        setKarigarMyRequests([]);
         setOwnerUnlockedUntil(0);
         setOrders(dataService.loadMyOrders());
         setCustomerProfile(dataService.loadCustomerProfile());
@@ -329,20 +420,14 @@ export function StoreProvider({ children }) {
     const nextProdId = options.productId !== undefined ? options.productId : selectedProductId;
     if (options.category !== undefined) {
       setSelectedCategory(options.category);
-      if (options.subCategory === undefined) {
-        setSelectedSubCategory('All');
-      }
+      if (options.subCategory === undefined) setSelectedSubCategory('All');
     }
-    if (options.subCategory !== undefined) {
-      setSelectedSubCategory(options.subCategory);
-    }
+    if (options.subCategory !== undefined) setSelectedSubCategory(options.subCategory);
     if (options.productId !== undefined) setSelectedProductId(options.productId);
     if (options.search !== undefined) setSearchQuery(options.search);
 
     const targetHash = routeToHash(nextRoute, nextProdId);
-    if (window.location.hash !== targetHash) {
-      window.location.hash = targetHash;
-    }
+    if (window.location.hash !== targetHash) window.location.hash = targetHash;
     setRoute(nextRoute);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -499,13 +584,7 @@ export function StoreProvider({ children }) {
 
   const registerWithPhone = async ({ name, phone, password }) => {
     const cred = await createUserWithEmailAndPassword(auth, phoneToAuthEmail(phone), password);
-    const profile = {
-      name: name.trim(),
-      phone: phone.trim(),
-      address: '',
-      village: '',
-      pincode: '',
-    };
+    const profile = { name: name.trim(), phone: phone.trim(), address: '', village: '', pincode: '' };
     await dataService.saveCustomerProfileCloud(cred.user.uid, profile);
     dataService.saveCustomerProfile(profile);
     setCustomerProfile(profile);
@@ -556,17 +635,34 @@ export function StoreProvider({ children }) {
 
     setLastOrder(newOrder);
     clearCart();
-    if (adminUser) {
-      loadAdminSuiteData();
-    }
+    if (adminUser) loadAdminSuiteData();
     return newOrder;
+  };
+
+  const submitKarigarRegistration = async (fields) => {
+    if (!customerUser) throw new Error('Sign in first.');
+    const saved = await dataService.submitKarigarRegistration(customerUser.uid, fields);
+    setKarigarMyRegistration(saved);
+    showToast('Karigar ID request submitted for Admin approval!');
+  };
+
+  const submitKarigarRedeemRequest = async (fields) => {
+    if (!customerUser || !karigarMyPortal) throw new Error('Portal not approved yet.');
+    await dataService.submitKarigarRedeemRequest({
+      ...fields,
+      karigarUid: customerUser.uid,
+      karigarId: karigarMyPortal.karigarId,
+      karigarName: karigarMyPortal.name,
+      karigarPhone: karigarMyRegistration?.phone || '-',
+    });
+    const reqs = await dataService.getMyKarigarRedeemRequests(customerUser.uid);
+    setKarigarMyRequests(reqs);
+    showToast('Redemption request sent to DEWASI MART!');
   };
 
   const setupOrVerifyOwnerPassword = async (enteredPassword) => {
     const clean = enteredPassword.trim();
-    if (clean.length < 4) {
-      throw new Error('Owner Lock Password must be at least 4 characters.');
-    }
+    if (clean.length < 4) throw new Error('Owner Lock Password must be at least 4 characters.');
     if (!ownerPasswordSet) {
       await dataService.saveOwnerSecurityPassword(clean);
       setStoredOwnerPassword(clean);
@@ -575,9 +671,7 @@ export function StoreProvider({ children }) {
       showToast('Owner Lock Password created & unlocked for 20 minutes!');
       return true;
     }
-    if (clean !== storedOwnerPassword) {
-      throw new Error('Incorrect Owner Password.');
-    }
+    if (clean !== storedOwnerPassword) throw new Error('Incorrect Owner Password.');
     setOwnerUnlockedUntil(Date.now() + 20 * 60 * 1000);
     showToast('Owner access unlocked for 20 minutes');
     return true;
@@ -609,23 +703,13 @@ export function StoreProvider({ children }) {
       if (s.imageUrl) subCategoriesMap[s.name] = s.imageUrl;
     });
 
-    const payload = {
-      categoryList,
-      subCategoryList,
-      categories: categoriesMap,
-      subCategories: subCategoriesMap,
-    };
-
+    const payload = { categoryList, subCategoryList, categories: categoriesMap, subCategories: subCategoriesMap };
     await dataService.saveStorefrontMedia(payload);
     setStorefrontMedia(payload);
 
     let updatedProds = products;
-    if (categoryRenames.length > 0) {
-      updatedProds = await dataService.batchRenameCategory(categoryRenames);
-    }
-    if (subCategoryRenames.length > 0) {
-      updatedProds = await dataService.batchRenameSubCategory(subCategoryRenames);
-    }
+    if (categoryRenames.length > 0) updatedProds = await dataService.batchRenameCategory(categoryRenames);
+    if (subCategoryRenames.length > 0) updatedProds = await dataService.batchRenameSubCategory(subCategoryRenames);
     setProducts(updatedProds);
     showToast('Categories & images saved to cloud!');
   };
@@ -656,22 +740,25 @@ export function StoreProvider({ children }) {
   const updateOrderStatusAdmin = async (orderId, status) => {
     const updated = await dataService.updateOrderStatus(orderId, status);
     setAdminOrders(updated);
+    await syncApprovedKarigarPortals({ orders: updated });
     showToast(`Order ${orderId} marked as ${status}`);
   };
 
   const updateOrderDetailsAdmin = async (orderId, fields) => {
     const updated = await dataService.updateOrderDetails(orderId, fields);
     setAdminOrders(updated);
+    await syncApprovedKarigarPortals({ orders: updated });
     showToast(`Bill ${orderId} updated`);
   };
 
   const recordKhataPaymentsAdmin = async (billUpdates) => {
     const updated = await dataService.recordBillPayments(billUpdates);
     setAdminOrders(updated);
+    await syncApprovedKarigarPortals({ orders: updated });
     showToast('Payment recorded to Khata!');
   };
 
-  const awardKarigarPointsAdmin = async (order, karigar, productsList = products) => {
+  const awardKarigarPointsAdmin = async (order, karigar, productsList = products, ordersList = adminOrders) => {
     const calc = calculateBillKarigarReward({
       order,
       products: productsList,
@@ -692,12 +779,18 @@ export function StoreProvider({ children }) {
       pointsEarned: calc.points,
     });
     setKarigarPoints(updatedPoints);
+    await syncApprovedKarigarPortals({
+      karigarPoints: updatedPoints,
+      products: productsList,
+      orders: ordersList,
+    });
     showToast(`Privately tagged ${karigar.name} (${calc.points} pts)`);
   };
 
   const saveKarigarAdmin = async (karigar) => {
     const { saved, karigars: updated } = await dataService.saveKarigar(karigar);
     setKarigars(updated);
+    await syncApprovedKarigarPortals({ karigars: updated });
     showToast(`Saved ${saved.name} (${saved.trade})`);
     return saved;
   };
@@ -711,16 +804,11 @@ export function StoreProvider({ children }) {
   const deleteKarigarPointAdmin = async (entryId) => {
     const updated = await dataService.deleteKarigarPointEntry(entryId);
     setKarigarPoints(updated);
+    await syncApprovedKarigarPortals({ karigarPoints: updated });
     showToast('Points entry deleted');
   };
 
-  const redeemKarigarPointsAdmin = async ({
-    karigar,
-    pointsRedeemed,
-    payoutAmount,
-    mode,
-    note,
-  }) => {
+  const redeemKarigarPointsAdmin = async ({ karigar, pointsRedeemed, payoutAmount, mode, note }) => {
     const updatedReds = await dataService.saveKarigarRedemption({
       karigarId: karigar.id,
       karigarName: karigar.name,
@@ -741,12 +829,94 @@ export function StoreProvider({ children }) {
       });
       setAdminExpenses(updatedExp);
     }
+
+    await syncApprovedKarigarPortals({ karigarRedemptions: updatedReds });
     showToast(`Redeemed ${pointsRedeemed} pts for ${karigar.name}`);
+    return updatedReds;
+  };
+
+  const deleteKarigarRedemptionAdmin = async (redemptionId) => {
+    const updatedReds = await dataService.deleteKarigarRedemption(redemptionId);
+    setKarigarRedemptions(updatedReds);
+    await syncApprovedKarigarPortals({ karigarRedemptions: updatedReds });
+    showToast('Redemption deleted & points restored');
+  };
+
+  const approveKarigarRegistrationAdmin = async (reg, linkTargetId = 'NEW') => {
+    let nextKarigars = karigars;
+    let linkedKarigarId = '';
+
+    if (linkTargetId && linkTargetId !== 'NEW') {
+      const existing = karigars.find((k) => k.id === linkTargetId);
+      if (existing) {
+        const res = await dataService.saveKarigar({
+          ...existing,
+          phone: existing.phone || reg.phone,
+          approvedUid: reg.uid,
+        });
+        nextKarigars = res.karigars;
+        linkedKarigarId = existing.id;
+      }
+    }
+
+    if (!linkedKarigarId) {
+      const res = await dataService.saveKarigar({
+        name: reg.name,
+        phone: reg.phone,
+        trade: reg.trade || 'Painter',
+        approvedUid: reg.uid,
+        notes: reg.upiId ? `UPI: ${reg.upiId}` : '',
+      });
+      nextKarigars = res.karigars;
+      linkedKarigarId = res.saved.id;
+    }
+
+    setKarigars(nextKarigars);
+    const updatedRegs = await dataService.updateKarigarRegistration(reg.uid, {
+      status: 'approved',
+      karigarId: linkedKarigarId,
+    });
+    setKarigarRegistrations(updatedRegs);
+
+    await syncApprovedKarigarPortals({ karigars: nextKarigars });
+    showToast(`Approved ${reg.name} for Karigar Portal!`);
+  };
+
+  const rejectKarigarRegistrationAdmin = async (uid) => {
+    const updatedRegs = await dataService.updateKarigarRegistration(uid, { status: 'rejected' });
+    setKarigarRegistrations(updatedRegs);
+    showToast('Registration rejected');
+  };
+
+  const handleKarigarRedeemRequestAdmin = async (req, nextStatus, mode = 'UPI / Bank') => {
+    if (nextStatus === 'Paid') {
+      const karigar =
+        karigars.find((k) => k.id === req.karigarId) || {
+          id: req.karigarId,
+          name: req.karigarName,
+          approvedUid: req.karigarUid,
+        };
+      await redeemKarigarPointsAdmin({
+        karigar,
+        pointsRedeemed: req.pointsRequested,
+        payoutAmount: req.amountRupees,
+        mode,
+        note: `Portal payout ${req.id}${req.upiId ? ' (' + req.upiId + ')' : ''}`,
+      });
+    }
+    const updatedReqs = await dataService.updateKarigarRedeemRequest(req.id, {
+      status: nextStatus,
+      paidMode: nextStatus === 'Paid' ? mode : '',
+    });
+    setKarigarRedeemRequests(updatedReqs);
+    showToast(`Request ${req.id} marked as ${nextStatus}`);
   };
 
   const saveLoyaltySettingsAdmin = async (nextSettings) => {
     const saved = await dataService.saveLoyaltySettings(nextSettings);
-    setLoyaltySettings({ ...DEFAULT_LOYALTY_SETTINGS, ...saved });
+    const merged = { ...DEFAULT_LOYALTY_SETTINGS, ...saved };
+    setLoyaltySettings(merged);
+    await syncApprovedKarigarPortals({ loyaltySettings: merged });
     showToast('Loyalty points settings saved!');
   };
 
@@ -762,7 +932,7 @@ export function StoreProvider({ children }) {
       const karigar = karigars.find((k) => k.id === karigarId);
       if (karigar) {
         try {
-          await awardKarigarPointsAdmin(newOrder, karigar, updatedProducts);
+          await awardKarigarPointsAdmin(newOrder, karigar, updatedProducts, updatedOrders);
         } catch (err) {
           console.error('Private karigar points save failed:', err);
         }
@@ -776,6 +946,7 @@ export function StoreProvider({ children }) {
   const deleteOrderAdmin = async (orderId) => {
     const updated = await dataService.deleteOrder(orderId);
     setAdminOrders(updated);
+    await syncApprovedKarigarPortals({ orders: updated });
     showToast(`Order ${orderId} deleted`);
   };
 
@@ -810,6 +981,11 @@ export function StoreProvider({ children }) {
     setProducts(updatedProducts);
     const snaps = await dataService.saveTodayInventorySnapshot(updatedProducts);
     setInventorySnapshots(snaps);
+    await syncApprovedKarigarPortals({
+      returns,
+      orders: updatedOrders,
+      products: updatedProducts,
+    });
     showToast(`Sales Return ${newReturn.id} recorded!`);
     return newReturn;
   };
@@ -817,6 +993,7 @@ export function StoreProvider({ children }) {
   const deleteReturnAdmin = async (returnId) => {
     const updated = await dataService.deleteReturn(returnId);
     setAdminReturns(updated);
+    await syncApprovedKarigarPortals({ returns: updated });
     showToast(`Return ${returnId} deleted`);
   };
 
@@ -852,7 +1029,12 @@ export function StoreProvider({ children }) {
     karigars,
     karigarPoints,
     karigarRedemptions,
+    karigarRegistrations,
+    karigarRedeemRequests,
     loyaltySettings,
+    karigarMyRegistration,
+    karigarMyPortal,
+    karigarMyRequests,
     accountingSettings,
     adminUser,
     customerUser,
@@ -883,6 +1065,7 @@ export function StoreProvider({ children }) {
     navigate,
     loadInitialData,
     loadAdminOrders: loadAdminSuiteData,
+    loadKarigarPortalData,
     addToCart,
     updateCartQty,
     removeFromCart,
@@ -893,6 +1076,8 @@ export function StoreProvider({ children }) {
     registerWithPhone,
     logoutCustomer,
     placeOrder,
+    submitKarigarRegistration,
+    submitKarigarRedeemRequest,
     setupOrVerifyOwnerPassword,
     lockOwnerAccess,
     saveAccountingSettingsAdmin,
@@ -908,6 +1093,10 @@ export function StoreProvider({ children }) {
     deleteKarigarAdmin,
     deleteKarigarPointAdmin,
     redeemKarigarPointsAdmin,
+    deleteKarigarRedemptionAdmin,
+    approveKarigarRegistrationAdmin,
+    rejectKarigarRegistrationAdmin,
+    handleKarigarRedeemRequestAdmin,
     saveLoyaltySettingsAdmin,
     createCounterBillAdmin,
     deleteOrderAdmin,

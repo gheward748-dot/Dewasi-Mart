@@ -11,6 +11,7 @@ import ProductDetailPage from './pages/ProductDetailPage';
 import CheckoutPage from './pages/CheckoutPage';
 import AccountPage from './pages/AccountPage';
 import AdminDashboard from './pages/AdminDashboard';
+import KarigarPortalPage from './pages/KarigarPortalPage';
 
 function AppShell() {
   const {
@@ -41,11 +42,19 @@ function AppShell() {
     setLoginDismissed(true);
   };
 
-  // Separate Admin portal — never exposes admin controls inside the customer storefront
   if (route === 'admin') {
     return (
       <>
         <AdminDashboard />
+        {toast && <div className="toast-container">{toast}</div>}
+      </>
+    );
+  }
+
+  if (route === 'karigar') {
+    return (
+      <>
+        <KarigarPortalPage />
         {toast && <div className="toast-container">{toast}</div>}
       </>
     );

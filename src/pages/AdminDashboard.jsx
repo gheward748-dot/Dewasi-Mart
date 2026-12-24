@@ -107,6 +107,8 @@ export default function AdminDashboard() {
     karigars,
     karigarPoints,
     karigarRedemptions,
+    karigarRegistrations,
+    karigarRedeemRequests,
     loyaltySettings,
     accountingSettings,
     adminUser,
@@ -129,6 +131,10 @@ export default function AdminDashboard() {
     deleteKarigarAdmin,
     deleteKarigarPointAdmin,
     redeemKarigarPointsAdmin,
+    deleteKarigarRedemptionAdmin,
+    approveKarigarRegistrationAdmin,
+    rejectKarigarRegistrationAdmin,
+    handleKarigarRedeemRequestAdmin,
     saveLoyaltySettingsAdmin,
     createCounterBillAdmin,
     deleteOrderAdmin,
@@ -176,6 +182,13 @@ export default function AdminDashboard() {
   const activeBillOrder = useMemo(
     () => adminOrders.find((o) => o.id === activeBillOrderId) || null,
     [adminOrders, activeBillOrderId]
+  );
+
+  const pendingKarigarAlerts = useMemo(
+    () =>
+      karigarRegistrations.filter((r) => r.status === 'pending').length +
+      karigarRedeemRequests.filter((r) => r.status === 'Pending').length,
+    [karigarRegistrations, karigarRedeemRequests]
   );
 
   const requireOwnerAuth = (label, callback) => {
@@ -762,7 +775,7 @@ export default function AdminDashboard() {
     inventory: { title: 'Inventory & Stock Value', sub: 'Track stock levels, alerts & 1-click stock valuation' },
     cashbook: { title: 'Cash Book, Purchases & Returns', sub: 'Track Cash Drawer, UPI Bank, supplier purchases & returns' },
     reports: { title: 'Reports & Balance Sheet', sub: 'GMROI Insights, Trading P&L, Balance Sheet & CA PDF Export' },
-    karigar: { title: 'Karigar Loyalty (Painters & Plumbers)', sub: 'Private profit-based points, Udhaar pending lock & redemptions' },
+    karigar: { title: 'Karigar Loyalty (Painters & Plumbers)', sub: 'Approve Karigar IDs, track profit points & pay bank/UPI requests' },
   };
 
   const currentMeta = TAB_TITLES[activeTab] || TAB_TITLES.orders;return (
@@ -992,14 +1005,20 @@ export default function AdminDashboard() {
             type="button"
             className={`suite-nav-btn ${activeTab === 'karigar' ? 'active' : ''}`}
             onClick={() =>
-              requireOwnerAuth('View Karigar Loyalty & Profit Points', () => {
+              requireOwnerAuth('View Karigar Loyalty & Approvals', () => {
                 loadAdminOrders();
                 setActiveTab('karigar');
               })
             }
           >
             <span>10. Karigar Loyalty</span>
-            {!isOwnerUnlocked && <span className="suite-nav-pill">Lock</span>}
+            {pendingKarigarAlerts > 0 ? (
+              <span className="suite-nav-pill" style={{ background: '#b45309', color: '#fff' }}>
+                {pendingKarigarAlerts} New
+              </span>
+            ) : !isOwnerUnlocked ? (
+              <span className="suite-nav-pill">Lock</span>
+            ) : null}
           </button>
         </nav>
 
@@ -2060,6 +2079,8 @@ export default function AdminDashboard() {
             karigars={karigars}
             karigarPoints={karigarPoints}
             karigarRedemptions={karigarRedemptions}
+            karigarRegistrations={karigarRegistrations}
+            karigarRedeemRequests={karigarRedeemRequests}
             loyaltySettings={loyaltySettings}
             orders={adminOrders}
             products={products}
@@ -2070,6 +2091,10 @@ export default function AdminDashboard() {
             onAwardBillPoints={awardKarigarPointsAdmin}
             onDeletePointEntry={deleteKarigarPointAdmin}
             onRedeemPoints={redeemKarigarPointsAdmin}
+            onDeleteRedemption={deleteKarigarRedemptionAdmin}
+            onApproveRegistration={approveKarigarRegistrationAdmin}
+            onRejectRegistration={rejectKarigarRegistrationAdmin}
+            onHandleRedeemRequest={handleKarigarRedeemRequestAdmin}
             onSaveLoyaltySettings={saveLoyaltySettingsAdmin}
             showToast={showToast}
           />

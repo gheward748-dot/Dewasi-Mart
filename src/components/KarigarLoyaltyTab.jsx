@@ -11,6 +11,8 @@ export default function KarigarLoyaltyTab({
   karigars = [],
   karigarPoints = [],
   karigarRedemptions = [],
+  karigarRegistrations = [],
+  karigarRedeemRequests = [],
   loyaltySettings = DEFAULT_LOYALTY_SETTINGS,
   orders = [],
   products = [],
@@ -21,12 +23,18 @@ export default function KarigarLoyaltyTab({
   onAwardBillPoints,
   onDeletePointEntry,
   onRedeemPoints,
+  onDeleteRedemption,
+  onApproveRegistration,
+  onRejectRegistration,
+  onHandleRedeemRequest,
   onSaveLoyaltySettings,
   showToast,
 }) {
   const [search, setSearch] = useState('');
   const [tradeFilter, setTradeFilter] = useState('All');
   const [expandedId, setExpandedId] = useState(null);
+  const [linkTargets, setLinkTargets] = useState({});
+  const [busyActionId, setBusyActionId] = useState('');
 
   // Settings Panel
   const [showSettings, setShowSettings] = useState(false);
@@ -56,10 +64,10 @@ export default function KarigarLoyaltyTab({
   const [selectedKarigarId, setSelectedKarigarId] = useState('');
   const [taggingBill, setTaggingBill] = useState(false);
 
-  // Redeem Modal
+  // Redeem Modal (Starts empty so you never accidentally wipe out full balance)
   const [redeemTarget, setRedeemTarget] = useState(null);
-  const [redeemPts, setRedeemPts] = useState('');
   const [redeemRs, setRedeemRs] = useState('');
+  const [redeemPts, setRedeemPts] = useState('');
   const [redeemMode, setRedeemMode] = useState('Cash');
   const [redeemNote, setRedeemNote] = useState('');
   const [savingRedeem, setSavingRedeem] = useState(false);
@@ -90,6 +98,16 @@ export default function KarigarLoyaltyTab({
       { availablePts: 0, pendingPts: 0, paidRs: 0 }
     );
   }, [summaries]);
+
+  const pendingRegistrations = useMemo(
+    () => karigarRegistrations.filter((r) => r.status === 'pending'),
+    [karigarRegistrations]
+  );
+
+  const pendingRedeemRequests = useMemo(
+    () => karigarRedeemRequests.filter((r) => r.status === 'Pending'),
+    [karigarRedeemRequests]
+  );
 
   const visibleKarigars = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -135,6 +153,20 @@ export default function KarigarLoyaltyTab({
       }),
     };
   }, [orders, selectedOrderId, products, returns, loyaltySettings]);
+
+  const karigarPortalUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname}#/karigar`
+      : '#/karigar';
+
+  const handleCopyPortalLink = async () => {
+    try {
+      await navigator.clipboard.writeText(karigarPortalUrl);
+      showToast('Karigar Portal link copied! Send it on WhatsApp to your Painters & Plumbers.');
+    } catch {
+      showToast(karigarPortalUrl);
+    }
+  };
 
   const handleSaveSettings = async (e) => {
     e.preventDefault();
@@ -211,10 +243,28 @@ export default function KarigarLoyaltyTab({
 
   const openRedeemModal = (k) => {
     setRedeemTarget(k);
-    setRedeemPts(String(k.availablePoints));
-    setRedeemRs(String(Math.round(k.availablePoints / ptsPerRs)));
+    setRedeemRs('');
+    setRedeemPts('');
     setRedeemMode('Cash');
     setRedeemNote('');
+  };
+
+  const handleRedeemRsChange = (val) => {
+    setRedeemRs(val);
+    if (val === '') {
+      setRedeemPts('');
+    } else {
+      setRedeemPts(String(Math.round((Number(val) || 0) * ptsPerRs)));
+    }
+  };
+
+  const handleRedeemPtsChange = (val) => {
+    setRedeemPts(val);
+    if (val === '') {
+      setRedeemRs('');
+    } else {
+      setRedeemRs(String(Math.round((Number(val) || 0) / ptsPerRs)));
+    }
   };
 
   const handleConfirmRedeem = async (e) => {
@@ -252,12 +302,12 @@ export default function KarigarLoyaltyTab({
       `Namaste ${k.name} ji,`,
       `Your *DEWASI MART (Jojawar)* Karigar Loyalty update:`,
       ``,
-      `Unlocked Points (Ready): *${k.availablePoints} Points*`,
+      `Unlocked Balance: *${k.availablePoints} Points (${formatINR(k.availableRupees)})*`,
       k.pendingPoints > 0
         ? `Pending Points (Unlocks after bill payment): *${k.pendingPoints} Points*`
         : null,
       ``,
-      `Thank you for working with DEWASI MART!`,
+      `Check & redeem anytime here: ${karigarPortalUrl}`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -271,12 +321,202 @@ export default function KarigarLoyaltyTab({
 
   return (
     <div>
-      <div className="alert alert-info" style={{ marginBottom: '16px' }}>
-        <strong>100% Private (Hidden from Customers):</strong> Painters &amp; Plumbers earn points from
-        your Composition-GST profit (<code>Net Sale &minus; Purchase Cost</code>). Points on Udhaar
-        bills stay <strong>Pending</strong> until the customer pays in full. Nothing appears on
-        customer bills or the website.
+      {/* Shareable Portal Link Banner */}
+      <div
+        className="alert alert-success"
+        style={{
+          marginBottom: '16px',
+          display: 'flex',
+          flexWrap: 'wrap',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '10px',
+        }}
+      >
+        <div>
+          <strong>Private Karigar Portal Link (Share Only with Painters &amp; Plumbers):</strong>
+          <div style={{ fontSize: '0.78rem', marginTop: '2px', wordBreak: 'break-all' }}>
+            {karigarPortalUrl}
+          </div>
+        </div>
+        <button type="button" className="btn btn-primary btn-sm" onClick={handleCopyPortalLink}>
+          Copy Karigar Link
+        </button>
       </div>
+
+      {/* Pending Karigar ID Approvals */}
+      {pendingRegistrations.length > 0 && (
+        <div className="card-box" style={{ marginBottom: '16px', borderColor: 'var(--amber)' }}>
+          <h3 style={{ fontSize: '1.05rem', marginBottom: '10px', color: 'var(--amber)' }}>
+            Pending Karigar ID Approvals ({pendingRegistrations.length})
+          </h3>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {pendingRegistrations.map((reg) => {
+              const autoMatch = karigars.find(
+                (k) =>
+                  !k.approvedUid &&
+                  ((reg.phone && k.phone === reg.phone) ||
+                    (reg.name && (k.name || '').toLowerCase() === reg.name.toLowerCase()))
+              );
+              const selectedLink = linkTargets[reg.uid] ?? (autoMatch?.id || 'NEW');
+
+              return (
+                <div
+                  key={reg.uid}
+                  style={{
+                    border: '1px solid var(--border)',
+                    borderRadius: '8px',
+                    padding: '10px 12px',
+                    background: 'var(--surface)',
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '10px',
+                  }}
+                >
+                  <div>
+                    <strong>{reg.name}</strong> ({reg.trade}) &bull; Phone: <strong>{reg.phone}</strong>
+                    <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '2px' }}>
+                      {reg.upiId ? `UPI: ${reg.upiId}` : ''}
+                      {reg.bankAccount ? ` • A/C: ${reg.bankAccount} (${reg.bankIfsc || ''})` : ''}
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+                    <select
+                      className="select-control"
+                      style={{ fontSize: '0.8rem', padding: '5px 8px' }}
+                      value={selectedLink}
+                      onChange={(e) =>
+                        setLinkTargets((prev) => ({ ...prev, [reg.uid]: e.target.value }))
+                      }
+                    >
+                      <option value="NEW">+ Create New Karigar Profile</option>
+                      {karigars.map((k) => (
+                        <option key={k.id} value={k.id}>
+                          Link to existing: {k.name} ({k.phone || k.trade})
+                        </option>
+                      ))}
+                    </select>
+
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={busyActionId === reg.uid}
+                      onClick={async () => {
+                        setBusyActionId(reg.uid);
+                        try {
+                          await onApproveRegistration(reg, selectedLink);
+                        } finally {
+                          setBusyActionId('');
+                        }
+                      }}
+                    >
+                      {busyActionId === reg.uid ? 'Approving...' : 'Approve ID'}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      disabled={busyActionId === reg.uid}
+                      onClick={() => onRejectRegistration(reg.uid)}
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Pending Bank / UPI Redemption Requests */}
+      {pendingRedeemRequests.length > 0 && (
+        <div className="card-box" style={{ marginBottom: '16px', borderColor: 'var(--green)' }}>
+          <h3 style={{ fontSize: '1.05rem', marginBottom: '10px', color: 'var(--green-dark)' }}>
+            Payout / Redemption Requests from Karigars ({pendingRedeemRequests.length})
+          </h3>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {pendingRedeemRequests.map((req) => (
+              <div
+                key={req.id}
+                style={{
+                  border: '1px solid var(--green-border)',
+                  borderRadius: '8px',
+                  padding: '12px',
+                  background: 'var(--green-soft)',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '10px',
+                }}
+              >
+                <div>
+                  <strong style={{ fontSize: '1rem' }}>{req.karigarName}</strong> ({req.karigarPhone})
+                  <div style={{ fontSize: '0.88rem', fontWeight: 700, color: 'var(--green-dark)', marginTop: '2px' }}>
+                    Requested: {formatINR(req.amountRupees)} ({req.pointsRequested} pts)
+                  </div>
+                  <div style={{ fontSize: '0.8rem', color: 'var(--text)', marginTop: '3px' }}>
+                    {req.upiId && <span><strong>UPI:</strong> {req.upiId} </span>}
+                    {req.bankAccount && (
+                      <span>
+                        &bull; <strong>Bank A/C:</strong> {req.bankAccount}{' '}
+                        {req.bankIfsc ? `(${req.bankIfsc})` : ''}{' '}
+                        {req.bankHolder ? `— ${req.bankHolder}` : ''}
+                      </span>
+                    )}
+                    {req.note && <div>Note: {req.note}</div>}
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={busyActionId === req.id}
+                    onClick={async () => {
+                      setBusyActionId(req.id);
+                      try {
+                        await onHandleRedeemRequest(req, 'Paid', 'UPI / Bank');
+                      } finally {
+                        setBusyActionId('');
+                      }
+                    }}
+                  >
+                    Mark Paid (Bank / UPI)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={busyActionId === req.id}
+                    onClick={async () => {
+                      setBusyActionId(req.id);
+                      try {
+                        await onHandleRedeemRequest(req, 'Paid', 'Cash');
+                      } finally {
+                        setBusyActionId('');
+                      }
+                    }}
+                  >
+                    Mark Paid (Cash)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    disabled={busyActionId === req.id}
+                    onClick={() => onHandleRedeemRequest(req, 'Rejected')}
+                  >
+                    Reject
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="admin-stats" style={{ marginTop: 0 }}>
         <div className="stat-card">
@@ -364,7 +604,7 @@ export default function KarigarLoyaltyTab({
               />
             </div>
             <div className="form-field">
-              <label>Points per ₹1 Reward (e.g. 1 = 1pt/₹1, 10 = 10pts/₹1)</label>
+              <label>Points per ₹1 Reward (e.g. 1 = 1pt/₹1, 5 = 5pts/₹1)</label>
               <input
                 type="number"
                 min="0.01"
@@ -541,9 +781,11 @@ export default function KarigarLoyaltyTab({
           {previewTagBill && (
             <div className="alert alert-success" style={{ marginBottom: '12px' }}>
               Bill <strong>{previewTagBill.order.id}</strong> &bull; Composition Profit:{' '}
-              <strong>{formatINR(previewTagBill.calc.billProfit)}</strong> &bull; Points:{' '}
-              <strong>{previewTagBill.calc.points} pts</strong> (
-              {previewTagBill.calc.isPaid ? 'Unlocks Immediately' : 'Pending Customer Payment'})
+              <strong>{formatINR(previewTagBill.calc.billProfit)}</strong> &bull; Reward:{' '}
+              <strong>
+                {previewTagBill.calc.points} pts ({formatINR(previewTagBill.calc.rewardRupees)})
+              </strong>{' '}
+              ({previewTagBill.calc.isPaid ? 'Unlocks Immediately' : 'Pending Customer Payment'})
               {previewTagBill.calc.missingCostItems.length > 0 && (
                 <div style={{ fontSize: '0.78rem', color: 'var(--amber)', marginTop: '4px' }}>
                   Note: Purchase Cost missing for: {previewTagBill.calc.missingCostItems.join(', ')} (0 pts awarded for missing-cost items)
@@ -610,10 +852,19 @@ export default function KarigarLoyaltyTab({
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                       <strong style={{ fontSize: '1.05rem' }}>{k.name}</strong>
                       <span className="status-pill status-ok">{k.trade || 'Painter'}</span>
+                      {k.approvedUid && (
+                        <span className="status-pill status-ok" style={{ fontSize: '0.68rem' }}>
+                          Portal Active
+                        </span>
+                      )}
                     </div>
                     <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '2px' }}>
                       Phone: <strong>{k.phone || '-'}</strong> &bull; {k.entries.length} bill(s)
                       {k.notes ? ` • ${k.notes}` : ''}
+                    </div>
+                    <div style={{ fontSize: '0.76rem', color: 'var(--text-light)', marginTop: '2px' }}>
+                      Earned: {formatINR(k.unlockedRupees)} &minus; Paid: {formatINR(k.redeemedRupees)} ={' '}
+                      <strong>{formatINR(k.availableRupees)}</strong>
                     </div>
                   </div>
 
@@ -683,14 +934,14 @@ export default function KarigarLoyaltyTab({
                       </p>
                     ) : (
                       <div className="table-wrap" style={{ marginBottom: '14px' }}>
-                        <table className="data-table" style={{ minWidth: '540px' }}>
+                        <table className="data-table" style={{ minWidth: '560px' }}>
                           <thead>
                             <tr>
                               <th>Date</th>
                               <th>Bill Ref</th>
                               <th>Bill Total</th>
                               <th>Your Profit</th>
-                              <th>Points</th>
+                              <th>Points (Value)</th>
                               <th>Status</th>
                               <th>Del</th>
                             </tr>
@@ -702,7 +953,12 @@ export default function KarigarLoyaltyTab({
                                 <td><strong>{entry.orderId}</strong></td>
                                 <td>{formatINR(entry.billTotal)}</td>
                                 <td>{formatINR(entry.effectiveProfit)}</td>
-                                <td><strong>{entry.effectivePoints} pts</strong></td>
+                                <td>
+                                  <strong>{entry.effectivePoints} pts</strong>{' '}
+                                  <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                                    ({formatINR(entry.effectiveRewardRs)})
+                                  </span>
+                                </td>
                                 <td>
                                   <span
                                     className={`status-pill ${
@@ -742,13 +998,14 @@ export default function KarigarLoyaltyTab({
                           Reward Payouts / Redemptions
                         </strong>
                         <div className="table-wrap">
-                          <table className="data-table" style={{ minWidth: '420px' }}>
+                          <table className="data-table" style={{ minWidth: '460px' }}>
                             <thead>
                               <tr>
                                 <th>Date</th>
                                 <th>Points Redeemed</th>
                                 <th>Payout Value</th>
                                 <th>Mode &amp; Note</th>
+                                <th>Del</th>
                               </tr>
                             </thead>
                             <tbody>
@@ -758,6 +1015,21 @@ export default function KarigarLoyaltyTab({
                                   <td>{r.pointsRedeemed} pts</td>
                                   <td><strong>{formatINR(r.payoutAmount)}</strong></td>
                                   <td>{r.mode}{r.note ? ` — ${r.note}` : ''}</td>
+                                  <td>
+                                    {onDeleteRedemption && (
+                                      <button
+                                        type="button"
+                                        className="btn btn-danger btn-sm"
+                                        onClick={() => {
+                                          if (window.confirm(`Delete this redemption (${formatINR(r.payoutAmount)}) and restore points?`)) {
+                                            onDeleteRedemption(r.id);
+                                          }
+                                        }}
+                                      >
+                                        Del
+                                      </button>
+                                    )}
+                                  </td>
                                 </tr>
                               ))}
                             </tbody>
@@ -809,27 +1081,38 @@ export default function KarigarLoyaltyTab({
             <form onSubmit={handleConfirmRedeem} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                 <div className="form-field">
-                  <label>Points to Redeem *</label>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <label>Amount Paid (₹) *</label>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ fontSize: '0.72rem', padding: '1px 5px', color: 'var(--green-dark)' }}
+                      onClick={() => handleRedeemRsChange(String(redeemTarget.availableRupees))}
+                    >
+                      Fill All
+                    </button>
+                  </div>
+                  <input
+                    type="number"
+                    min="1"
+                    max={redeemTarget.availableRupees}
+                    className="input-control"
+                    placeholder={`Enter ₹ (max ${redeemTarget.availableRupees})`}
+                    value={redeemRs}
+                    onChange={(e) => handleRedeemRsChange(e.target.value)}
+                    autoFocus
+                  />
+                </div>
+                <div className="form-field">
+                  <label>Points Deducted</label>
                   <input
                     type="number"
                     min="1"
                     max={redeemTarget.availablePoints}
                     className="input-control"
+                    placeholder={`Max ${redeemTarget.availablePoints}`}
                     value={redeemPts}
-                    onChange={(e) => {
-                      setRedeemPts(e.target.value);
-                      setRedeemRs(String(Math.round((Number(e.target.value) || 0) / ptsPerRs)));
-                    }}
-                  />
-                </div>
-                <div className="form-field">
-                  <label>Payout Value (₹)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    className="input-control"
-                    value={redeemRs}
-                    onChange={(e) => setRedeemRs(e.target.value)}
+                    onChange={(e) => handleRedeemPtsChange(e.target.value)}
                   />
                 </div>
               </div>
@@ -849,7 +1132,7 @@ export default function KarigarLoyaltyTab({
               </div>
 
               <div className="form-field">
-                <label>Note (optional)</label>
+                <label>Note / Remarks (optional — NOT the ₹ amount)</label>
                 <input
                   className="input-control"
                   placeholder="e.g., Diwali settlement, Roller + Brush gift"

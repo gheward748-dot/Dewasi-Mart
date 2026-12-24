@@ -475,7 +475,7 @@ export const dataService = {
     return this.getExpenses();
   },
 
-  // --- PRIVATE KARIGAR (PAINTER & PLUMBER) LOYALTY (ADMIN-ONLY) ---
+  // --- PRIVATE KARIGAR LOYALTY (ADMIN LEDGER + PORTAL) ---
   async getKarigars() {
     try {
       const snap = await getDocs(collection(db, 'karigars'));
@@ -494,7 +494,7 @@ export const dataService = {
       id,
       createdAt: karigar.createdAt || new Date().toISOString(),
     };
-    await setDoc(doc(db, 'karigars', id), payload);
+    await setDoc(doc(db, 'karigars', id), payload, { merge: true });
     return { saved: payload, karigars: await this.getKarigars() };
   },
 
@@ -550,6 +550,11 @@ export const dataService = {
     return this.getKarigarRedemptions();
   },
 
+  async deleteKarigarRedemption(redemptionId) {
+    await deleteDoc(doc(db, 'karigarRedemptions', redemptionId));
+    return this.getKarigarRedemptions();
+  },
+
   async getLoyaltySettings() {
     try {
       const snap = await getDoc(doc(db, 'settings', 'loyalty'));
@@ -563,6 +568,106 @@ export const dataService = {
     const payload = { ...settings, updatedAt: new Date().toISOString() };
     await setDoc(doc(db, 'settings', 'loyalty'), payload, { merge: true });
     return payload;
+  },
+
+  // --- KARIGAR PORTAL REGISTRATIONS, SANITIZED PORTAL & PAYOUT REQUESTS ---
+  async getMyKarigarRegistration(uid) {
+    try {
+      const snap = await getDoc(doc(db, 'karigarRegistrations', uid));
+      return snap.exists() ? snap.data() : null;
+    } catch {
+      return null;
+    }
+  },
+
+  async submitKarigarRegistration(uid, fields) {
+    const payload = {
+      ...fields,
+      uid,
+      status: 'pending',
+      updatedAt: new Date().toISOString(),
+    };
+    await setDoc(doc(db, 'karigarRegistrations', uid), payload, { merge: true });
+    return payload;
+  },
+
+  async getAllKarigarRegistrations() {
+    try {
+      const snap = await getDocs(collection(db, 'karigarRegistrations'));
+      return snap.docs.map((d) => ({ ...d.data(), uid: d.id }));
+    } catch {
+      return [];
+    }
+  },
+
+  async updateKarigarRegistration(uid, fields) {
+    await setDoc(
+      doc(db, 'karigarRegistrations', uid),
+      { ...fields, updatedAt: new Date().toISOString() },
+      { merge: true }
+    );
+    return this.getAllKarigarRegistrations();
+  },
+
+  async getMyKarigarPortal(uid) {
+    try {
+      const snap = await getDoc(doc(db, 'karigarPortal', uid));
+      return snap.exists() ? snap.data() : null;
+    } catch {
+      return null;
+    }
+  },
+
+  async saveKarigarPortal(uid, portalData) {
+    await setDoc(doc(db, 'karigarPortal', uid), {
+      ...portalData,
+      updatedAt: new Date().toISOString(),
+    });
+  },
+
+  async getMyKarigarRedeemRequests(uid) {
+    try {
+      const q = query(
+        collection(db, 'karigarRedeemRequests'),
+        where('karigarUid', '==', uid)
+      );
+      const snap = await getDocs(q);
+      return snap.docs
+        .map((d) => ({ ...d.data(), id: d.id }))
+        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    } catch {
+      return [];
+    }
+  },
+
+  async submitKarigarRedeemRequest(reqPayload) {
+    const id = `KREQ-${Date.now()}`;
+    const payload = {
+      ...reqPayload,
+      id,
+      status: 'Pending',
+      createdAt: new Date().toISOString(),
+    };
+    await setDoc(doc(db, 'karigarRedeemRequests', id), payload);
+    return payload;
+  },
+
+  async getAllKarigarRedeemRequests() {
+    try {
+      const q = query(collection(db, 'karigarRedeemRequests'), orderBy('createdAt', 'desc'));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+    } catch {
+      return [];
+    }
+  },
+
+  async updateKarigarRedeemRequest(id, fields) {
+    await updateDoc(doc(db, 'karigarRedeemRequests', id), {
+      ...fields,
+      updatedAt: new Date().toISOString(),
+    });
+    return this.getAllKarigarRedeemRequests();
   },
 
   async getOwnerSecuritySettings() {
