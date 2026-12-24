@@ -1,0 +1,26 @@
+{
+  "id": "./#/karigar",
+  "name": "Dewasi ID",
+  "short_name": "Dewasi ID",
+  "description": "Dewasi ID Partner Loyalty App for Painters, Plumbers & Masons - DEWASI MART.",
+  "start_url": "./#/karigar",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#ffffff",
+  "theme_color": "#15803d",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

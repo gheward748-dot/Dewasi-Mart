@@ -31,7 +31,9 @@ export function calculateBillKarigarReward({
       isPaid: false,
       billProfit: 0,
       rewardRupees: 0,
+      returnedRewardRupees: 0,
       points: 0,
+      returnedPoints: 0,
       missingCostItems: [],
     };
   }
@@ -54,6 +56,7 @@ export function calculateBillKarigarReward({
     0
   );
   const billDiscount = Math.max(0, Number(order.discount) || 0);
+  const discountRatio = itemsSubtotal > 0 ? Math.min(1, billDiscount / itemsSubtotal) : 0;
 
   let billProfit = 0;
   let rewardRupees = 0;
@@ -80,8 +83,7 @@ export function calculateBillKarigarReward({
     }
 
     const lineGross = Math.max(0, Number(item.price) || 0) * qty;
-    const proratedDisc = itemsSubtotal > 0 ? (lineGross / itemsSubtotal) * billDiscount : 0;
-    const lineNetSale = Math.max(0, lineGross - proratedDisc);
+    const lineNetSale = Math.max(0, lineGross * (1 - discountRatio));
     const lineCost = unitCost * qty;
     const lineProfit = lineNetSale - lineCost;
 
@@ -96,19 +98,33 @@ export function calculateBillKarigarReward({
     rewardRupees += lineProfit * (pct / 100);
   }
 
+  // Subtract returned items for this bill
+  let returnedProfitTotal = 0;
+  let returnedRewardTotal = 0;
   const orderReturns = returns.filter((r) => r.orderId === order.id);
+
   for (const ret of orderReturns) {
     for (const item of ret.items || []) {
       const qty = Math.max(0, Number(item.quantity) || 0);
       if (qty <= 0) continue;
+
       const prod = productMap[item.productId];
+      const variant =
+        item.variantId && Array.isArray(prod?.variants)
+          ? prod.variants.find((v) => v.id === item.variantId) || null
+          : null;
+
       const unitCost =
         Number(item.costPrice) > 0
           ? Number(item.costPrice)
-          : Number(prod?.purchasePrice || 0);
+          : Number(variant?.purchasePrice || prod?.purchasePrice || 0);
+
       if (unitCost <= 0) continue;
 
-      const retProfit = Math.max(0, Number(item.price) || 0) * qty - unitCost * qty;
+      const retGross = Math.max(0, Number(item.price) || 0) * qty;
+      const retNetSale = Math.max(0, retGross * (1 - discountRatio));
+      const retProfit = retNetSale - unitCost * qty;
+
       const cat = item.category || prod?.category || '';
       const pctRaw = catPcts[cat];
       const pct =
@@ -116,21 +132,25 @@ export function calculateBillKarigarReward({
           ? Math.max(0, Number(pctRaw) || 0)
           : defaultPct;
 
-      billProfit -= retProfit;
-      rewardRupees -= retProfit * (pct / 100);
+      returnedProfitTotal += retProfit;
+      returnedRewardTotal += Math.max(0, retProfit * (pct / 100));
     }
   }
 
-  const safeProfit = Math.round(billProfit);
-  const safeRewardRs = Math.max(0, rewardRupees);
-  const points = Math.round(safeRewardRs * ptsPerRs);
+  const netProfit = Math.round(billProfit - returnedProfitTotal);
+  const netRewardRs = Math.max(0, rewardRupees - returnedRewardTotal);
+  const safeReturnedRs = Math.max(0, Math.round(returnedRewardTotal));
+  const points = Math.round(netRewardRs * ptsPerRs);
+  const returnedPoints = Math.round(safeReturnedRs * ptsPerRs);
 
   return {
     isCancelled: false,
     isPaid: isOrderPaidInFull(order),
-    billProfit: safeProfit,
-    rewardRupees: Math.round(safeRewardRs),
+    billProfit: netProfit,
+    rewardRupees: Math.round(netRewardRs),
+    returnedRewardRupees: safeReturnedRs,
     points,
+    returnedPoints,
     missingCostItems,
   };
 }
@@ -199,6 +219,7 @@ export function buildKarigarSummaries({
         Math.max(0.01, Number(entry.pointsPerRupeeUsed || ptsPerRs) || 1)
     );
     let effectiveProfit = Number(entry.billProfit) || 0;
+    let returnedPoints = 0;
     let missingCostItems = [];
 
     if (order) {
@@ -219,6 +240,7 @@ export function buildKarigarSummaries({
         });
         effectiveRewardRs = liveCalc.rewardRupees;
         effectiveProfit = liveCalc.billProfit;
+        returnedPoints = liveCalc.returnedPoints;
         missingCostItems = liveCalc.missingCostItems;
         effectiveStatus = liveCalc.isPaid ? 'Unlocked' : 'Pending Customer Payment';
       }
@@ -241,6 +263,7 @@ export function buildKarigarSummaries({
       effectiveProfit,
       effectiveRewardRs,
       effectivePoints,
+      returnedPoints,
       effectiveStatus,
       missingCostItems,
     });
@@ -259,7 +282,8 @@ export function buildKarigarSummaries({
 
   return Object.values(summaryMap)
     .map((k) => {
-      const availableRupees = Math.max(0, Math.round(k.unlockedRupees - k.redeemedRupees));
+      // Allow negative clawback if karigar already redeemed points before a sales return
+      const availableRupees = Math.round(k.unlockedRupees - k.redeemedRupees);
       const availablePoints = Math.round(availableRupees * ptsPerRs);
       return {
         ...k,

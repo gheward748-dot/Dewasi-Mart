@@ -208,6 +208,7 @@ export function StoreProvider({ children }) {
                 ref: e.orderId,
                 date: e.orderDate,
                 points: e.effectivePoints,
+                returnedPoints: e.returnedPoints || 0,
                 status: e.effectiveStatus,
               })),
             })
@@ -643,11 +644,11 @@ export function StoreProvider({ children }) {
     if (!customerUser) throw new Error('Sign in first.');
     const saved = await dataService.submitKarigarRegistration(customerUser.uid, fields);
     setKarigarMyRegistration(saved);
-    showToast('Karigar ID request submitted for Admin approval!');
+    showToast('Dewasi ID request submitted for Admin approval!');
   };
 
   const submitKarigarRedeemRequest = async (fields) => {
-    if (!customerUser || !karigarMyPortal) throw new Error('Portal not approved yet.');
+    if (!customerUser || !karigarMyPortal) throw new Error('Dewasi ID not approved yet.');
     await dataService.submitKarigarRedeemRequest({
       ...fields,
       karigarUid: customerUser.uid,
@@ -879,7 +880,7 @@ export function StoreProvider({ children }) {
     setKarigarRegistrations(updatedRegs);
 
     await syncApprovedKarigarPortals({ karigars: nextKarigars });
-    showToast(`Approved ${reg.name} for Karigar Portal!`);
+    showToast(`Approved ${reg.name} for Dewasi ID!`);
   };
 
   const rejectKarigarRegistrationAdmin = async (uid) => {
@@ -901,7 +902,7 @@ export function StoreProvider({ children }) {
         pointsRedeemed: req.pointsRequested,
         payoutAmount: req.amountRupees,
         mode,
-        note: `Portal payout ${req.id}${req.upiId ? ' (' + req.upiId + ')' : ''}`,
+        note: `Dewasi ID payout ${req.id}${req.upiId ? ' (' + req.upiId + ')' : ''}`,
       });
     }
     const updatedReqs = await dataService.updateKarigarRedeemRequest(req.id, {

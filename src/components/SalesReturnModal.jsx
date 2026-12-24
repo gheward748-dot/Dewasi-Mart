@@ -60,6 +60,8 @@ export default function SalesReturnModal({
         if (qty <= 0) return null;
         return {
           productId: item.productId,
+          ...(item.variantId ? { variantId: item.variantId } : {}),
+          ...(item.category ? { category: item.category } : {}),
           name: item.name,
           unit: item.unit,
           price: Number(item.price) || 0,
@@ -146,7 +148,7 @@ export default function SalesReturnModal({
           <div>
             <h2 style={{ fontSize: '1.2rem' }}>New Sales Return / Credit Note</h2>
             <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-              Restores returned items back to inventory and adjusts Udhaar or Cash/UPI refund
+              Restores returned items to inventory, adjusts Udhaar/Cash &amp; declines Karigar points
             </span>
           </div>
           <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>

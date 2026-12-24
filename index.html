@@ -15,10 +15,19 @@
     <meta name="theme-color" content="#157a39" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="apple-mobile-web-app-title" content="DEWASI MART" />
+    <meta name="apple-mobile-web-app-title" id="apple-app-title" content="DEWASI MART" />
     <link rel="icon" type="image/png" href="./icon-192.png" />
     <link rel="apple-touch-icon" href="./icon-192.png" />
-    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="manifest" id="app-manifest" href="./manifest.webmanifest" />
+    <script>
+      if (window.location.hash === '#/karigar') {
+        document.title = 'Dewasi ID';
+        var m = document.getElementById('app-manifest');
+        if (m) m.setAttribute('href', './karigar-manifest.webmanifest');
+        var a = document.getElementById('apple-app-title');
+        if (a) a.setAttribute('content', 'Dewasi ID');
+      }
+    </script>
     <meta property="og:title" content="DEWASI MART | Hardware, Paints &amp; Daily Supplies - Jojawar" />
     <meta
       property="og:description"

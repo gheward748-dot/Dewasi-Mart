@@ -20,6 +20,11 @@ export default function KarigarPortalPage() {
     showToast,
   } = useStore();
 
+  const [canInstall, setCanInstall] = useState(() => Boolean(window.__dmInstallPrompt));
+  const [isInstalled, setIsInstalled] = useState(() =>
+    window.matchMedia('(display-mode: standalone)').matches
+  );
+
   // Auth form state
   const [authMode, setAuthMode] = useState('login');
   const [aName, setAName] = useState('');
@@ -38,11 +43,54 @@ export default function KarigarPortalPage() {
   const [regBankIfsc, setRegBankIfsc] = useState('');
   const [savingReg, setSavingReg] = useState(false);
 
-  // Redeem request state (starts empty so user enters exact amount)
+  // Redeem request state
   const [reqRs, setReqRs] = useState('');
   const [reqPts, setReqPts] = useState('');
   const [reqNote, setReqNote] = useState('');
   const [submittingReq, setSubmittingReq] = useState(false);
+
+  // Point browser manifest & title to "Dewasi ID" while inside this portal
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = 'Dewasi ID — Partner Loyalty';
+    const manifestEl = document.getElementById('app-manifest');
+    const appleEl = document.getElementById('apple-app-title');
+    if (manifestEl) manifestEl.setAttribute('href', './karigar-manifest.webmanifest');
+    if (appleEl) appleEl.setAttribute('content', 'Dewasi ID');
+
+    const onReady = () => setCanInstall(true);
+    const onInstalled = () => {
+      setCanInstall(false);
+      setIsInstalled(true);
+      showToast('Dewasi ID app installed!');
+    };
+    window.addEventListener('dm-install-ready', onReady);
+    window.addEventListener('dm-app-installed', onInstalled);
+
+    return () => {
+      document.title = prevTitle;
+      if (manifestEl) manifestEl.setAttribute('href', './manifest.webmanifest');
+      if (appleEl) appleEl.setAttribute('content', 'DEWASI MART');
+      window.removeEventListener('dm-install-ready', onReady);
+      window.removeEventListener('dm-app-installed', onInstalled);
+    };
+  }, [showToast]);
+
+  const handleInstallDewasiId = async () => {
+    const promptEvent = window.__dmInstallPrompt;
+    if (promptEvent) {
+      promptEvent.prompt();
+      const choice = await promptEvent.userChoice;
+      if (choice.outcome === 'accepted') {
+        window.__dmInstallPrompt = null;
+        setCanInstall(false);
+      }
+    } else {
+      showToast(
+        'To download Dewasi ID: tap your browser menu (⋮ or Share) and select "Install app" or "Add to Home Screen".'
+      );
+    }
+  };
 
   useEffect(() => {
     if (karigarMyRegistration) {
@@ -192,8 +240,9 @@ export default function KarigarPortalPage() {
         style={{
           background: '#141816',
           color: '#ffffff',
-          padding: '12px 16px',
+          padding: '10px 14px',
           display: 'flex',
+          flexWrap: 'wrap',
           justifyContent: 'space-between',
           alignItems: 'center',
           gap: '10px',
@@ -202,22 +251,36 @@ export default function KarigarPortalPage() {
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
           <img
             src="./icon-192.png"
-            alt="DEWASI MART"
+            alt="Dewasi ID"
             width={34}
             height={34}
             style={{ borderRadius: '8px' }}
           />
           <div>
-            <strong style={{ fontSize: '1rem', color: '#86efac', display: 'block', lineHeight: 1.15 }}>
-              DEWASI MART
+            <strong style={{ fontSize: '1.05rem', color: '#86efac', display: 'block', lineHeight: 1.15 }}>
+              Dewasi ID
             </strong>
-            <span style={{ fontSize: '0.72rem', color: '#cbd5cf' }}>
-              Karigar Loyalty Portal (Painters, Plumbers &amp; Masons)
+            <span style={{ fontSize: '0.7rem', color: '#cbd5cf' }}>
+              DEWASI MART &bull; Painters, Plumbers &amp; Masons
             </span>
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: '8px' }}>
+        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+          {!isInstalled && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={handleInstallDewasiId}
+              style={
+                canInstall
+                  ? { boxShadow: '0 0 0 2px #86efac' }
+                  : undefined
+              }
+            >
+              Download Dewasi ID
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -237,15 +300,36 @@ export default function KarigarPortalPage() {
         </div>
       </header>
 
-      <div className="container" style={{ maxWidth: '760px', paddingTop: '20px' }}>
+      <div className="container" style={{ maxWidth: '760px', paddingTop: '18px' }}>
+        {!isInstalled && (
+          <div
+            className="alert alert-success"
+            style={{
+              marginBottom: '14px',
+              display: 'flex',
+              flexWrap: 'wrap',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '10px',
+            }}
+          >
+            <span style={{ fontSize: '0.84rem' }}>
+              <strong>Install Dewasi ID App</strong> on your phone to check loyalty points &amp; request bank payouts in 1 tap.
+            </span>
+            <button type="button" className="btn btn-primary btn-sm" onClick={handleInstallDewasiId}>
+              Download App
+            </button>
+          </div>
+        )}
+
         {authLoading ? (
           <div className="card-box" style={{ textAlign: 'center', padding: '32px' }}>
-            <p style={{ color: 'var(--text-muted)' }}>Loading your Karigar account...</p>
+            <p style={{ color: 'var(--text-muted)' }}>Loading your Dewasi ID account...</p>
           </div>
         ) : !customerUser ? (
           <div className="card-box">
             <h1 style={{ fontSize: '1.3rem', marginBottom: '6px' }}>
-              Karigar Partner Sign In
+              Dewasi ID &mdash; Partner Sign In
             </h1>
             <p style={{ fontSize: '0.86rem', color: 'var(--text-muted)', marginBottom: '16px' }}>
               Painters, Plumbers &amp; Masons can sign in here to check points and request bank/UPI payouts (after Admin approval).
@@ -328,7 +412,7 @@ export default function KarigarPortalPage() {
             {karigarMyRegistration?.status === 'pending' && (
               <div className="alert alert-info" style={{ marginBottom: '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                 <span>
-                  <strong>Pending Admin Approval:</strong> Your Karigar ID request for{' '}
+                  <strong>Pending Admin Approval:</strong> Your Dewasi ID request for{' '}
                   <strong>{karigarMyRegistration.name}</strong> ({karigarMyRegistration.trade}) is waiting for shop owner approval.
                 </span>
                 <button
@@ -348,7 +432,7 @@ export default function KarigarPortalPage() {
             )}
 
             <h2 style={{ fontSize: '1.15rem', marginBottom: '6px' }}>
-              {karigarMyRegistration ? 'Your Partner & Bank Details' : 'Apply for Karigar Loyalty ID'}
+              {karigarMyRegistration ? 'Your Partner & Bank Details' : 'Apply for Dewasi ID (Karigar Loyalty)'}
             </h2>
             <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)', marginBottom: '14px' }}>
               Submit your details once. After DEWASI MART Admin approves your ID, you can view your points and request bank payouts here.
@@ -427,14 +511,13 @@ export default function KarigarPortalPage() {
                     ? 'Submitting...'
                     : karigarMyRegistration
                     ? 'Update Details'
-                    : 'Submit ID for Admin Approval'}
+                    : 'Submit Dewasi ID for Admin Approval'}
                 </button>
               </div>
             </form>
           </div>
         ) : (
           <>
-            {/* Approved Karigar Dashboard */}
             <div
               className="card-box"
               style={{
@@ -450,7 +533,7 @@ export default function KarigarPortalPage() {
             >
               <div>
                 <span className="status-pill status-ok" style={{ marginBottom: '4px' }}>
-                  Approved {karigarMyPortal.trade}
+                  Dewasi ID Active &bull; {karigarMyPortal.trade}
                 </span>
                 <h1 style={{ fontSize: '1.3rem' }}>{karigarMyPortal.name}</h1>
                 <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
@@ -469,7 +552,7 @@ export default function KarigarPortalPage() {
             <div className="admin-stats" style={{ marginTop: 0, marginBottom: '16px' }}>
               <div className="stat-card">
                 <span>Available to Redeem</span>
-                <strong style={{ color: 'var(--green-dark)' }}>
+                <strong style={{ color: availablePts < 0 ? 'var(--danger)' : 'var(--green-dark)' }}>
                   {availablePts} pts ({formatINR(availableRs)})
                 </strong>
               </div>
@@ -489,14 +572,15 @@ export default function KarigarPortalPage() {
               </div>
             </div>
 
-            {/* Request Payout Form */}
             <div className="card-box" style={{ marginBottom: '16px' }}>
               <h2 style={{ fontSize: '1.1rem', marginBottom: '10px' }}>
                 Request Payout to Your Bank / UPI
               </h2>
               {availablePts <= 0 ? (
-                <p style={{ fontSize: '0.86rem', color: 'var(--text-muted)' }}>
-                  You have 0 unlocked points right now. Points unlock automatically once the bill payment is completed at the shop.
+                <p style={{ fontSize: '0.86rem', color: availablePts < 0 ? 'var(--danger)' : 'var(--text-muted)' }}>
+                  {availablePts < 0
+                    ? `Balance is ${availablePts} pts due to a Sales Return on a bill you already redeemed. Future sales will offset this automatically.`
+                    : 'You have 0 unlocked points right now. Points unlock automatically once the bill payment is completed at the shop.'}
                 </p>
               ) : (
                 <form onSubmit={handleSubmitRedeemRequest} className="form-grid">
@@ -570,7 +654,6 @@ export default function KarigarPortalPage() {
               )}
             </div>
 
-            {/* Redemption Requests Status */}
             {karigarMyRequests.length > 0 && (
               <div className="card-box" style={{ marginBottom: '16px' }}>
                 <h2 style={{ fontSize: '1.05rem', marginBottom: '10px' }}>
@@ -618,7 +701,6 @@ export default function KarigarPortalPage() {
               </div>
             )}
 
-            {/* Sanitized Points History (No shop profit or customer private data) */}
             <div className="card-box">
               <h2 style={{ fontSize: '1.05rem', marginBottom: '10px' }}>
                 Your Points History ({(karigarMyPortal.entries || []).length})
@@ -643,7 +725,14 @@ export default function KarigarPortalPage() {
                         <tr key={`${e.ref}-${idx}`}>
                           <td>{new Date(e.date).toLocaleDateString('en-IN')}</td>
                           <td><strong>{e.ref}</strong></td>
-                          <td><strong>{e.points} pts</strong></td>
+                          <td>
+                            <strong>{e.points} pts</strong>
+                            {e.returnedPoints > 0 && (
+                              <div style={{ fontSize: '0.72rem', color: 'var(--danger)' }}>
+                                Return: &minus;{e.returnedPoints} pts
+                              </div>
+                            )}
+                          </td>
                           <td>
                             <span
                               className={`status-pill ${

@@ -162,7 +162,7 @@ export default function KarigarLoyaltyTab({
   const handleCopyPortalLink = async () => {
     try {
       await navigator.clipboard.writeText(karigarPortalUrl);
-      showToast('Karigar Portal link copied! Send it on WhatsApp to your Painters & Plumbers.');
+      showToast('Dewasi ID app link copied! Send it on WhatsApp to your Painters & Plumbers.');
     } catch {
       showToast(karigarPortalUrl);
     }
@@ -300,14 +300,14 @@ export default function KarigarLoyaltyTab({
     const waPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
     const msg = [
       `Namaste ${k.name} ji,`,
-      `Your *DEWASI MART (Jojawar)* Karigar Loyalty update:`,
+      `Your *Dewasi ID (DEWASI MART, Jojawar)* Loyalty update:`,
       ``,
       `Unlocked Balance: *${k.availablePoints} Points (${formatINR(k.availableRupees)})*`,
       k.pendingPoints > 0
         ? `Pending Points (Unlocks after bill payment): *${k.pendingPoints} Points*`
         : null,
       ``,
-      `Check & redeem anytime here: ${karigarPortalUrl}`,
+      `Open & install Dewasi ID app here: ${karigarPortalUrl}`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -334,13 +334,13 @@ export default function KarigarLoyaltyTab({
         }}
       >
         <div>
-          <strong>Private Karigar Portal Link (Share Only with Painters &amp; Plumbers):</strong>
+          <strong>Dewasi ID App Link (Share Only with Painters &amp; Plumbers):</strong>
           <div style={{ fontSize: '0.78rem', marginTop: '2px', wordBreak: 'break-all' }}>
             {karigarPortalUrl}
           </div>
         </div>
         <button type="button" className="btn btn-primary btn-sm" onClick={handleCopyPortalLink}>
-          Copy Karigar Link
+          Copy Dewasi ID Link
         </button>
       </div>
 
@@ -348,7 +348,7 @@ export default function KarigarLoyaltyTab({
       {pendingRegistrations.length > 0 && (
         <div className="card-box" style={{ marginBottom: '16px', borderColor: 'var(--amber)' }}>
           <h3 style={{ fontSize: '1.05rem', marginBottom: '10px', color: 'var(--amber)' }}>
-            Pending Karigar ID Approvals ({pendingRegistrations.length})
+            Pending Dewasi ID Approvals ({pendingRegistrations.length})
           </h3>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             {pendingRegistrations.map((reg) => {
@@ -436,7 +436,7 @@ export default function KarigarLoyaltyTab({
       {pendingRedeemRequests.length > 0 && (
         <div className="card-box" style={{ marginBottom: '16px', borderColor: 'var(--green)' }}>
           <h3 style={{ fontSize: '1.05rem', marginBottom: '10px', color: 'var(--green-dark)' }}>
-            Payout / Redemption Requests from Karigars ({pendingRedeemRequests.length})
+            Payout / Redemption Requests from Dewasi ID ({pendingRedeemRequests.length})
           </h3>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             {pendingRedeemRequests.map((req) => (
@@ -854,7 +854,7 @@ export default function KarigarLoyaltyTab({
                       <span className="status-pill status-ok">{k.trade || 'Painter'}</span>
                       {k.approvedUid && (
                         <span className="status-pill status-ok" style={{ fontSize: '0.68rem' }}>
-                          Portal Active
+                          Dewasi ID Active
                         </span>
                       )}
                     </div>
@@ -864,7 +864,9 @@ export default function KarigarLoyaltyTab({
                     </div>
                     <div style={{ fontSize: '0.76rem', color: 'var(--text-light)', marginTop: '2px' }}>
                       Earned: {formatINR(k.unlockedRupees)} &minus; Paid: {formatINR(k.redeemedRupees)} ={' '}
-                      <strong>{formatINR(k.availableRupees)}</strong>
+                      <strong style={{ color: k.availableRupees < 0 ? 'var(--danger)' : undefined }}>
+                        {formatINR(k.availableRupees)}
+                      </strong>
                     </div>
                   </div>
 
@@ -873,9 +875,19 @@ export default function KarigarLoyaltyTab({
                       <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
                         UNLOCKED BALANCE
                       </div>
-                      <strong style={{ fontSize: '1.1rem', color: 'var(--green-dark)' }}>
+                      <strong
+                        style={{
+                          fontSize: '1.1rem',
+                          color: k.availablePoints < 0 ? 'var(--danger)' : 'var(--green-dark)',
+                        }}
+                      >
                         {k.availablePoints} pts ({formatINR(k.availableRupees)})
                       </strong>
+                      {k.availablePoints < 0 && (
+                        <div style={{ fontSize: '0.72rem', color: 'var(--danger)', fontWeight: 600 }}>
+                          Adjusted for Sales Return
+                        </div>
+                      )}
                       {k.pendingPoints > 0 && (
                         <div style={{ fontSize: '0.74rem', color: 'var(--amber)', fontWeight: 600 }}>
                           + {k.pendingPoints} pts Pending Udhaar
@@ -958,6 +970,11 @@ export default function KarigarLoyaltyTab({
                                   <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
                                     ({formatINR(entry.effectiveRewardRs)})
                                   </span>
+                                  {entry.returnedPoints > 0 && (
+                                    <div style={{ fontSize: '0.72rem', color: 'var(--danger)' }}>
+                                      Sales Return: &minus;{entry.returnedPoints} pts
+                                    </div>
+                                  )}
                                 </td>
                                 <td>
                                   <span
