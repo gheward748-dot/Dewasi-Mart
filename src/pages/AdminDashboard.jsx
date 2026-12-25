@@ -17,6 +17,10 @@ import QrGeneratorModal from '../components/QrGeneratorModal';
 import OwnerLockModal from '../components/OwnerLockModal';
 import PaintCalculatorModal from '../components/PaintCalculatorModal';
 import CategoryMediaModal from '../components/CategoryMediaModal';
+import PlumbingPricingModal, {
+  calcPriceFromList,
+  getRuleKey,
+} from '../components/PlumbingPricingModal';
 
 const EMPTY_FORM = {
   id: '',
@@ -25,6 +29,9 @@ const EMPTY_FORM = {
   category: CATEGORIES[0].name,
   subCategory: 'Interior',
   unit: '',
+  listPrice: '',
+  purchaseDiscPct: '',
+  sellingDiscPct: '',
   price: '',
   purchasePrice: '',
   gstRate: '',
@@ -99,6 +106,7 @@ export default function AdminDashboard() {
     products,
     categoriesList,
     subCategoriesList,
+    pricingRules,
     adminOrders,
     adminPurchases,
     adminReturns,
@@ -120,6 +128,10 @@ export default function AdminDashboard() {
     lockOwnerAccess,
     saveAccountingSettingsAdmin,
     saveStorefrontMediaAdmin,
+    createPlumbingSubCategoriesAdmin,
+    savePricingRulesAdmin,
+    applySubCategoryDiscountsAdmin,
+    bulkAddProductsAdmin,
     bulkSetCategoryGstAdmin,
     saveProductAdmin,
     deleteProductAdmin,
@@ -169,6 +181,7 @@ export default function AdminDashboard() {
   const [showCounterBill, setShowCounterBill] = useState(false);
   const [qrModalData, setQrModalData] = useState(null);
   const [showPaintCalc, setShowPaintCalc] = useState(false);
+  const [showPlumbingPricing, setShowPlumbingPricing] = useState(false);
   const [showCatMedia, setShowCatMedia] = useState(false);
 
   const [pendingLockedAction, setPendingLockedAction] = useState(null);
@@ -367,12 +380,16 @@ export default function AdminDashboard() {
     setIsNewProduct(true);
     const defaultCat = categoriesList[0]?.name || CATEGORIES[0].name;
     const defaultSubs = subCategoriesList.filter((s) => s.parentCategory === defaultCat);
+    const defaultSub = defaultSubs[0]?.name || '';
+    const rule = pricingRules?.[getRuleKey(defaultCat, defaultSub)];
     setEditingForm({
       ...EMPTY_FORM,
       id: `dm-${Date.now()}`,
       sku: `DM-${Math.floor(100 + Math.random() * 900)}`,
       category: defaultCat,
-      subCategory: defaultSubs[0]?.name || '',
+      subCategory: defaultSub,
+      purchaseDiscPct: rule ? String(rule.purchaseDiscPct || '') : '',
+      sellingDiscPct: rule ? String(rule.sellingDiscPct || '') : '',
       variants: [],
     });
   };
@@ -385,11 +402,27 @@ export default function AdminDashboard() {
       product.category === 'Paints'
         ? inferPaintSubCategory(product)
         : catSubs[0]?.name || '';
+    const resolvedSub = product.subCategory || fallbackSub;
+    const rule = pricingRules?.[getRuleKey(product.category, resolvedSub)];
+
     setEditingForm({
       ...EMPTY_FORM,
       ...product,
-      subCategory: product.subCategory || fallbackSub,
+      subCategory: resolvedSub,
       imageUrl: product.imageUrl || '',
+      listPrice: product.listPrice ? String(product.listPrice) : '',
+      purchaseDiscPct:
+        product.purchaseDiscPct !== undefined && product.purchaseDiscPct !== null
+          ? String(product.purchaseDiscPct)
+          : rule
+          ? String(rule.purchaseDiscPct || '')
+          : '',
+      sellingDiscPct:
+        product.sellingDiscPct !== undefined && product.sellingDiscPct !== null
+          ? String(product.sellingDiscPct)
+          : rule
+          ? String(rule.sellingDiscPct || '')
+          : '',
       price: String(product.price),
       purchasePrice: product.purchasePrice ? String(product.purchasePrice) : '',
       gstRate:
@@ -409,6 +442,40 @@ export default function AdminDashboard() {
           }))
         : [],
     });
+  };
+
+  const applyListPricingToForm = (nextForm) => {
+    const listVal = Number(nextForm.listPrice);
+    if (!listVal || listVal <= 0) return nextForm;
+    const rule = pricingRules?.[getRuleKey(nextForm.category, nextForm.subCategory)];
+    const isBasic = Boolean(rule?.isBasicPlusGst);
+    const gstPct = Number(rule?.gstPct || 18);
+
+    const updated = { ...nextForm };
+    updated.mrp = String(
+      isBasic ? Math.round(listVal * (1 + gstPct / 100)) : Math.round(listVal)
+    );
+    if (nextForm.purchaseDiscPct !== '') {
+      updated.purchasePrice = String(
+        calcPriceFromList({
+          listPrice: listVal,
+          discPct: nextForm.purchaseDiscPct,
+          isBasicPlusGst: isBasic,
+          gstPct,
+        })
+      );
+    }
+    if (nextForm.sellingDiscPct !== '') {
+      updated.price = String(
+        calcPriceFromList({
+          listPrice: listVal,
+          discPct: nextForm.sellingDiscPct,
+          isBasicPlusGst: isBasic,
+          gstPct,
+        })
+      );
+    }
+    return updated;
   };
 
   const handleAddVariantRow = (unitLabel = '') => {
@@ -559,6 +626,11 @@ export default function AdminDashboard() {
         unit: resolvedUnit,
         subCategory: resolvedSub,
         imageUrl: editingForm.imageUrl.trim(),
+        listPrice: editingForm.listPrice ? Number(editingForm.listPrice) : null,
+        purchaseDiscPct:
+          editingForm.purchaseDiscPct !== '' ? Number(editingForm.purchaseDiscPct) : null,
+        sellingDiscPct:
+          editingForm.sellingDiscPct !== '' ? Number(editingForm.sellingDiscPct) : null,
         price: priceNum,
         purchasePrice: purchaseNum,
         gstRate: editingForm.gstRate === '' ? null : Number(editingForm.gstRate),
@@ -649,15 +721,17 @@ export default function AdminDashboard() {
   const handleExportProductsCsv = () => {
     downloadCsv(
       'dewasi-mart-products.csv',
-      ['SKU', 'Name', 'Category', 'Sub-Category', 'Unit', 'Purchase Price (INR)', 'GST %', 'Selling Price (INR)', 'MRP (INR)', 'Stock'],
+      ['SKU', 'Name', 'Category', 'Sub-Category', 'Unit', 'List Price', 'Buy Disc %', 'Purchase Price (INR)', 'Sell Disc %', 'Selling Price (INR)', 'MRP (INR)', 'Stock'],
       filteredProducts.map((p) => [
         p.sku,
         p.name,
         p.category,
         p.subCategory || (p.category === 'Paints' ? inferPaintSubCategory(p) : ''),
         p.unit,
+        p.listPrice || p.mrp || '',
+        p.purchaseDiscPct ?? '',
         p.purchasePrice || 0,
-        p.gstRate ?? '',
+        p.sellingDiscPct ?? '',
         p.price,
         p.mrp,
         p.stock,
@@ -771,11 +845,11 @@ export default function AdminDashboard() {
   const TAB_TITLES = {
     orders: { title: 'Orders & Billing', sub: 'Manage online orders, counter bills, split payments & PDFs' },
     khata: { title: 'Khata / Debtors Ledger', sub: 'Party-wise credit balances, manual receipts & statements' },
-    products: { title: 'Product Catalog', sub: 'Manage items, pack size options, purchase costs & photos' },
+    products: { title: 'Product Catalog', sub: 'Manage items, plumbing discount rules, pack options & photos' },
     inventory: { title: 'Inventory & Stock Value', sub: 'Track stock levels, alerts & 1-click stock valuation' },
     cashbook: { title: 'Cash Book, Purchases & Returns', sub: 'Track Cash Drawer, UPI Bank, supplier purchases & returns' },
     reports: { title: 'Reports & Balance Sheet', sub: 'GMROI Insights, Trading P&L, Balance Sheet & CA PDF Export' },
-    karigar: { title: 'Karigar Loyalty (Painters & Plumbers)', sub: 'Approve Karigar IDs, track profit points & pay bank/UPI requests' },
+    karigar: { title: 'Karigar Loyalty (Dewasi ID)', sub: 'Approve Dewasi IDs, track profit points & pay bank/UPI requests' },
   };
 
   const currentMeta = TAB_TITLES[activeTab] || TAB_TITLES.orders;return (
@@ -1020,6 +1094,14 @@ export default function AdminDashboard() {
               <span className="suite-nav-pill">Lock</span>
             ) : null}
           </button>
+
+          <button
+            type="button"
+            className="suite-nav-btn"
+            onClick={() => setShowPlumbingPricing(true)}
+          >
+            <span>11. Plumbing Discounts</span>
+          </button>
         </nav>
 
         <div
@@ -1127,6 +1209,9 @@ export default function AdminDashboard() {
 
           {activeTab === 'products' && (
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowPlumbingPricing(true)}>
+                Plumbing Discounts
+              </button>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowCatMedia(true)}>
                 Category Images
               </button>
@@ -1229,11 +1314,17 @@ export default function AdminDashboard() {
                     onChange={(e) => {
                       const nextCat = e.target.value;
                       const nextSubs = subCategoriesList.filter((s) => s.parentCategory === nextCat);
-                      setEditingForm({
-                        ...editingForm,
-                        category: nextCat,
-                        subCategory: nextSubs[0]?.name || '',
-                      });
+                      const nextSub = nextSubs[0]?.name || '';
+                      const rule = pricingRules?.[getRuleKey(nextCat, nextSub)];
+                      setEditingForm((prev) =>
+                        applyListPricingToForm({
+                          ...prev,
+                          category: nextCat,
+                          subCategory: nextSub,
+                          purchaseDiscPct: rule ? String(rule.purchaseDiscPct || '') : prev.purchaseDiscPct,
+                          sellingDiscPct: rule ? String(rule.sellingDiscPct || '') : prev.sellingDiscPct,
+                        })
+                      );
                     }}
                   >
                     {categoriesList.map((c) => (
@@ -1250,7 +1341,18 @@ export default function AdminDashboard() {
                     <select
                       className="select-control"
                       value={editingForm.subCategory || editingCategorySubs[0]?.name || ''}
-                      onChange={(e) => setEditingForm({ ...editingForm, subCategory: e.target.value })}
+                      onChange={(e) => {
+                        const nextSub = e.target.value;
+                        const rule = pricingRules?.[getRuleKey(editingForm.category, nextSub)];
+                        setEditingForm((prev) =>
+                          applyListPricingToForm({
+                            ...prev,
+                            subCategory: nextSub,
+                            purchaseDiscPct: rule ? String(rule.purchaseDiscPct || '') : prev.purchaseDiscPct,
+                            sellingDiscPct: rule ? String(rule.sellingDiscPct || '') : prev.sellingDiscPct,
+                          })
+                        );
+                      }}
                     >
                       {editingCategorySubs.map((s) => (
                         <option key={s.id} value={s.name}>
@@ -1265,11 +1367,98 @@ export default function AdminDashboard() {
                   <label>Default Pack / Unit *</label>
                   <input
                     className="input-control"
-                    placeholder="e.g., 20 Ltr, 1 Piece"
+                    placeholder="e.g., 20 Ltr, 20mm, 1 Piece"
                     value={editingForm.unit}
                     onChange={(e) => setEditingForm({ ...editingForm, unit: e.target.value })}
                   />
                 </div>
+                <div className="form-field">
+                  <label>Stock Quantity *</label>
+                  <input
+                    type="number"
+                    className="input-control"
+                    value={editingForm.stock}
+                    onChange={(e) => setEditingForm({ ...editingForm, stock: e.target.value })}
+                  />
+                </div>
+
+                {/* Company List Price & Auto-Discount Box (Ideal for Plumbing / Fixed Lists) */}
+                <div
+                  className="form-field full"
+                  style={{
+                    background: 'var(--green-soft)',
+                    border: '1px solid var(--green-border)',
+                    borderRadius: 'var(--radius-sm)',
+                    padding: '10px 12px',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' }}>
+                    <strong style={{ fontSize: '0.84rem', color: 'var(--green-dark)' }}>
+                      Optional: Auto-Calculate from Company List Price (e.g., Plumbing Pipes &amp; Fittings)
+                    </strong>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      style={{ fontSize: '0.74rem', padding: '3px 8px' }}
+                      onClick={() => setShowPlumbingPricing(true)}
+                    >
+                      Edit Sub-Category Discounts
+                    </button>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px' }}>
+                    <div className="form-field">
+                      <label style={{ fontSize: '0.76rem' }}>Company List Price (₹)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        className="input-control"
+                        placeholder="e.g., 220"
+                        value={editingForm.listPrice}
+                        onChange={(e) =>
+                          setEditingForm((prev) =>
+                            applyListPricingToForm({ ...prev, listPrice: e.target.value })
+                          )
+                        }
+                      />
+                    </div>
+                    <div className="form-field">
+                      <label style={{ fontSize: '0.76rem' }}>Purchase Disc (%)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="95"
+                        step="any"
+                        className="input-control"
+                        placeholder="e.g., 52"
+                        value={editingForm.purchaseDiscPct}
+                        onChange={(e) =>
+                          setEditingForm((prev) =>
+                            applyListPricingToForm({ ...prev, purchaseDiscPct: e.target.value })
+                          )
+                        }
+                      />
+                    </div>
+                    <div className="form-field">
+                      <label style={{ fontSize: '0.76rem' }}>Selling Disc (%)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="95"
+                        step="any"
+                        className="input-control"
+                        placeholder="e.g., 35"
+                        value={editingForm.sellingDiscPct}
+                        onChange={(e) =>
+                          setEditingForm((prev) =>
+                            applyListPricingToForm({ ...prev, sellingDiscPct: e.target.value })
+                          )
+                        }
+                      />
+                    </div>
+                  </div>
+                </div>
+
                 <div className="form-field">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <label>Purchase Price / Cost (INR)</label>
@@ -1292,21 +1481,6 @@ export default function AdminDashboard() {
                   />
                 </div>
                 <div className="form-field">
-                  <label>Inclusive GST % (for Profit Insights)</label>
-                  <select
-                    className="select-control"
-                    value={editingForm.gstRate}
-                    onChange={(e) => setEditingForm({ ...editingForm, gstRate: e.target.value })}
-                  >
-                    <option value="">Not Set</option>
-                    <option value="0">0% (Exempt / Composition)</option>
-                    <option value="5">5% GST</option>
-                    <option value="12">12% GST</option>
-                    <option value="18">18% GST</option>
-                    <option value="28">28% GST</option>
-                  </select>
-                </div>
-                <div className="form-field">
                   <label>Selling Price (INR) *</label>
                   <input
                     type="number"
@@ -1325,15 +1499,21 @@ export default function AdminDashboard() {
                   />
                 </div>
                 <div className="form-field">
-                  <label>Stock Quantity *</label>
-                  <input
-                    type="number"
-                    className="input-control"
-                    value={editingForm.stock}
-                    onChange={(e) => setEditingForm({ ...editingForm, stock: e.target.value })}
-                  />
+                  <label>Inclusive GST % (for Profit Insights)</label>
+                  <select
+                    className="select-control"
+                    value={editingForm.gstRate}
+                    onChange={(e) => setEditingForm({ ...editingForm, gstRate: e.target.value })}
+                  >
+                    <option value="">Not Set</option>
+                    <option value="0">0% (Exempt / Composition)</option>
+                    <option value="5">5% GST</option>
+                    <option value="12">12% GST</option>
+                    <option value="18">18% GST</option>
+                    <option value="28">28% GST</option>
+                  </select>
                 </div>
-                <div className="form-field">
+                <div className="form-field full">
                   <label>Badge Label (optional)</label>
                   <input
                     className="input-control"
@@ -1725,6 +1905,7 @@ export default function AdminDashboard() {
                         <strong>{formatINR(p.price)}</strong>
                         <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
                           Cost: {p.purchasePrice ? formatINR(p.purchasePrice) : 'Not set'}
+                          {p.sellingDiscPct ? ` • -${p.sellingDiscPct}% off List` : ''}
                         </div>
                       </td>
                       <td>
@@ -2142,6 +2323,21 @@ export default function AdminDashboard() {
           }}
           onSaveToProduct={handleSaveCalcCostToProduct}
           onClose={() => setShowPaintCalc(false)}
+          showToast={showToast}
+        />
+      )}
+
+      {showPlumbingPricing && (
+        <PlumbingPricingModal
+          categoriesList={categoriesList}
+          subCategoriesList={subCategoriesList}
+          products={products}
+          pricingRules={pricingRules}
+          onCreatePlumbingSubCategories={createPlumbingSubCategoriesAdmin}
+          onSavePricingRules={savePricingRulesAdmin}
+          onApplyDiscountsToSubCategory={applySubCategoryDiscountsAdmin}
+          onBulkAddProducts={bulkAddProductsAdmin}
+          onClose={() => setShowPlumbingPricing(false)}
           showToast={showToast}
         />
       )}

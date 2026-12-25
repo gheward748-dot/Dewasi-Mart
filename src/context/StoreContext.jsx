@@ -46,6 +46,16 @@ export const authEmailToPhone = (email = '') =>
     ? email.replace('@customer.dewasimart.local', '')
     : '';
 
+function calcFromList(listPrice, discPct, isBasicPlusGst = false, gstPct = 18) {
+  const base = Math.max(0, Number(listPrice) || 0);
+  const disc = Math.min(99, Math.max(0, Number(discPct) || 0));
+  const afterDisc = base * (1 - disc / 100);
+  const finalVal = isBasicPlusGst
+    ? afterDisc * (1 + Math.max(0, Number(gstPct) || 0) / 100)
+    : afterDisc;
+  return Math.round(finalVal);
+}
+
 function parseHash() {
   const hash = window.location.hash || '';
   if (hash === '#/admin') return { route: 'admin', productId: null };
@@ -74,6 +84,7 @@ export function StoreProvider({ children }) {
 
   const [products, setProducts] = useState([]);
   const [storefrontMedia, setStorefrontMedia] = useState({ categories: {}, subCategories: {} });
+  const [pricingRules, setPricingRules] = useState({});
   const [orders, setOrders] = useState(() => dataService.loadMyOrders());
   const [adminOrders, setAdminOrders] = useState([]);
   const [adminPurchases, setAdminPurchases] = useState([]);
@@ -274,6 +285,7 @@ export function StoreProvider({ children }) {
         loyalCfg,
         loadedRegs,
         loadedReqs,
+        loadedPricingRules,
       ] = await Promise.all([
         dataService.getOrders(),
         dataService.getPurchases(),
@@ -288,6 +300,7 @@ export function StoreProvider({ children }) {
         dataService.getLoyaltySettings(),
         dataService.getAllKarigarRegistrations(),
         dataService.getAllKarigarRedeemRequests(),
+        dataService.getPricingRules(),
       ]);
 
       setAdminOrders(loadedOrders);
@@ -300,6 +313,7 @@ export function StoreProvider({ children }) {
       setKarigarRedemptions(loadedKarigarReds);
       setKarigarRegistrations(loadedRegs);
       setKarigarRedeemRequests(loadedReqs);
+      setPricingRules(loadedPricingRules || {});
 
       const activeSettings = loyalCfg
         ? { ...DEFAULT_LOYALTY_SETTINGS, ...loyalCfg }
@@ -388,6 +402,7 @@ export function StoreProvider({ children }) {
           setKarigarRedemptions([]);
           setKarigarRegistrations([]);
           setKarigarRedeemRequests([]);
+          setPricingRules({});
           setOwnerUnlockedUntil(0);
         }
       } else {
@@ -401,6 +416,7 @@ export function StoreProvider({ children }) {
         setKarigarRedemptions([]);
         setKarigarRegistrations([]);
         setKarigarRedeemRequests([]);
+        setPricingRules({});
         setKarigarMyRegistration(null);
         setKarigarMyPortal(null);
         setKarigarMyRequests([]);
@@ -715,6 +731,90 @@ export function StoreProvider({ children }) {
     showToast('Categories & images saved to cloud!');
   };
 
+  const createPlumbingSubCategoriesAdmin = async (categoryName, presets = []) => {
+    const existingSubs = [...subCategoriesList];
+    let addedCount = 0;
+    presets.forEach((p, idx) => {
+      const exists = existingSubs.some(
+        (s) =>
+          s.parentCategory === categoryName &&
+          s.name.toLowerCase() === p.name.toLowerCase()
+      );
+      if (!exists) {
+        addedCount += 1;
+        existingSubs.push({
+          id: `sub-plm-${Date.now()}-${idx}`,
+          name: p.name,
+          label: p.label || p.name,
+          parentCategory: categoryName,
+          imageUrl: '',
+        });
+      }
+    });
+
+    if (addedCount === 0) {
+      showToast(`All plumbing sub-categories already exist under ${categoryName}`);
+      return;
+    }
+
+    await saveStorefrontMediaAdmin({
+      categoryList: categoriesList,
+      subCategoryList: existingSubs,
+    });
+    showToast(`Added ${addedCount} plumbing sub-categories!`);
+  };
+
+  const savePricingRulesAdmin = async (rules) => {
+    const saved = await dataService.savePricingRules(rules);
+    setPricingRules(saved);
+    showToast('Plumbing discount rules saved!');
+  };
+
+  const applySubCategoryDiscountsAdmin = async (categoryName, subCategoryName, rule) => {
+    const matching = products.filter(
+      (p) => p.category === categoryName && p.subCategory === subCategoryName && Number(p.mrp) > 0
+    );
+    if (matching.length === 0) {
+      showToast('No items with List Price (MRP) found to recalculate.');
+      return;
+    }
+
+    const updates = matching.map((p) => {
+      const baseList = Number(p.listPrice || p.mrp || 0);
+      const useBasic = Boolean(p.listPrice) && Boolean(rule.isBasicPlusGst);
+      const buyPrice = calcFromList(baseList, rule.purchaseDiscPct, useBasic, rule.gstPct);
+      const sellPrice = calcFromList(baseList, rule.sellingDiscPct, useBasic, rule.gstPct);
+      const mrpVal = useBasic
+        ? Math.round(baseList * (1 + (Number(rule.gstPct) || 18) / 100))
+        : Math.round(baseList);
+
+      return {
+        id: p.id,
+        fields: {
+          purchasePrice: buyPrice,
+          price: Math.max(1, sellPrice),
+          mrp: Math.max(sellPrice, mrpVal),
+          purchaseDiscPct: Number(rule.purchaseDiscPct) || 0,
+          sellingDiscPct: Number(rule.sellingDiscPct) || 0,
+        },
+      };
+    });
+
+    const updated = await dataService.batchUpdateProductPrices(updates);
+    setProducts(updated);
+    const snaps = await dataService.saveTodayInventorySnapshot(updated);
+    setInventorySnapshots(snaps);
+    showToast(`Updated prices for ${updates.length} item(s) in ${subCategoryName}!`);
+  };
+
+  const bulkAddProductsAdmin = async (newProducts) => {
+    const updated = await dataService.batchSaveProducts(newProducts);
+    setProducts(updated);
+    const snaps = await dataService.saveTodayInventorySnapshot(updated);
+    setInventorySnapshots(snaps);
+    showToast(`Added ${newProducts.length} plumbing item(s) to store!`);
+  };
+
   const bulkSetCategoryGstAdmin = async (categoryName, gstRate) => {
     const updated = await dataService.bulkUpdateCategoryGst(categoryName, gstRate);
     setProducts(updated);
@@ -1021,6 +1121,7 @@ export function StoreProvider({ children }) {
     categoriesList,
     subCategoriesList,
     storefrontMedia,
+    pricingRules,
     orders,
     adminOrders,
     adminPurchases,
@@ -1083,6 +1184,10 @@ export function StoreProvider({ children }) {
     lockOwnerAccess,
     saveAccountingSettingsAdmin,
     saveStorefrontMediaAdmin,
+    createPlumbingSubCategoriesAdmin,
+    savePricingRulesAdmin,
+    applySubCategoryDiscountsAdmin,
+    bulkAddProductsAdmin,
     bulkSetCategoryGstAdmin,
     saveProductAdmin,
     deleteProductAdmin,

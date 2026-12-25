@@ -74,6 +74,27 @@ export const dataService = {
     return this.getProducts();
   },
 
+  async batchSaveProducts(productsList = []) {
+    if (!productsList.length) return this.getProducts();
+    await ensureProductsSeeded();
+    const batch = writeBatch(db);
+    productsList.forEach((p) => {
+      batch.set(doc(db, 'products', p.id), p);
+    });
+    await batch.commit();
+    return this.getProducts();
+  },
+
+  async batchUpdateProductPrices(updates = []) {
+    if (!updates.length) return this.getProducts();
+    const batch = writeBatch(db);
+    updates.forEach(({ id, fields }) => {
+      batch.update(doc(db, 'products', id), fields);
+    });
+    await batch.commit();
+    return this.getProducts();
+  },
+
   async deleteProduct(productId) {
     await ensureProductsSeeded();
     await deleteDoc(doc(db, 'products', productId));
@@ -97,6 +118,24 @@ export const dataService = {
       await batch.commit();
     }
     return this.getProducts();
+  },
+
+  async getPricingRules() {
+    try {
+      const snap = await getDoc(doc(db, 'settings', 'pricing'));
+      return snap.exists() ? snap.data().rules || {} : {};
+    } catch {
+      return {};
+    }
+  },
+
+  async savePricingRules(rules = {}) {
+    await setDoc(
+      doc(db, 'settings', 'pricing'),
+      { rules, updatedAt: new Date().toISOString() },
+      { merge: true }
+    );
+    return rules;
   },
 
   async getInventorySnapshots() {
@@ -140,7 +179,7 @@ export const dataService = {
     try {
       await setDoc(doc(db, 'inventorySnapshots', todayYmd), snapshot);
     } catch {
-      // Cloud rule for inventorySnapshots not added yet — local snapshot still works
+      // local snapshot fallback
     }
 
     return this.getInventorySnapshots();
@@ -475,7 +514,6 @@ export const dataService = {
     return this.getExpenses();
   },
 
-  // --- PRIVATE KARIGAR LOYALTY (ADMIN LEDGER + PORTAL) ---
   async getKarigars() {
     try {
       const snap = await getDocs(collection(db, 'karigars'));
@@ -570,7 +608,6 @@ export const dataService = {
     return payload;
   },
 
-  // --- KARIGAR PORTAL REGISTRATIONS, SANITIZED PORTAL & PAYOUT REQUESTS ---
   async getMyKarigarRegistration(uid) {
     try {
       const snap = await getDoc(doc(db, 'karigarRegistrations', uid));
