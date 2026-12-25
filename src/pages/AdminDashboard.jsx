@@ -435,6 +435,7 @@ export default function AdminDashboard() {
         ? product.variants.map((v) => ({
             id: v.id || `var-${Date.now()}-${Math.random()}`,
             unit: v.unit || '',
+            listPrice: v.listPrice ? String(v.listPrice) : '',
             purchasePrice: v.purchasePrice ? String(v.purchasePrice) : '',
             price: v.price ? String(v.price) : '',
             mrp: v.mrp ? String(v.mrp) : '',
@@ -445,35 +446,71 @@ export default function AdminDashboard() {
   };
 
   const applyListPricingToForm = (nextForm) => {
-    const listVal = Number(nextForm.listPrice);
-    if (!listVal || listVal <= 0) return nextForm;
     const rule = pricingRules?.[getRuleKey(nextForm.category, nextForm.subCategory)];
     const isBasic = Boolean(rule?.isBasicPlusGst);
     const gstPct = Number(rule?.gstPct || 18);
 
     const updated = { ...nextForm };
-    updated.mrp = String(
-      isBasic ? Math.round(listVal * (1 + gstPct / 100)) : Math.round(listVal)
-    );
-    if (nextForm.purchaseDiscPct !== '') {
-      updated.purchasePrice = String(
-        calcPriceFromList({
-          listPrice: listVal,
-          discPct: nextForm.purchaseDiscPct,
-          isBasicPlusGst: isBasic,
-          gstPct,
-        })
+    const listVal = Number(nextForm.listPrice);
+    if (listVal > 0) {
+      updated.mrp = String(
+        isBasic ? Math.round(listVal * (1 + gstPct / 100)) : Math.round(listVal)
       );
+      if (nextForm.purchaseDiscPct !== '') {
+        updated.purchasePrice = String(
+          calcPriceFromList({
+            listPrice: listVal,
+            discPct: nextForm.purchaseDiscPct,
+            isBasicPlusGst: isBasic,
+            gstPct,
+          })
+        );
+      }
+      if (nextForm.sellingDiscPct !== '') {
+        updated.price = String(
+          calcPriceFromList({
+            listPrice: listVal,
+            discPct: nextForm.sellingDiscPct,
+            isBasicPlusGst: isBasic,
+            gstPct,
+          })
+        );
+      }
     }
-    if (nextForm.sellingDiscPct !== '') {
-      updated.price = String(
-        calcPriceFromList({
-          listPrice: listVal,
-          discPct: nextForm.sellingDiscPct,
-          isBasicPlusGst: isBasic,
-          gstPct,
-        })
-      );
+
+    if (Array.isArray(nextForm.variants) && nextForm.variants.length > 0) {
+      updated.variants = nextForm.variants.map((v) => {
+        const vList = Number(v.listPrice);
+        if (vList <= 0) return v;
+        return {
+          ...v,
+          mrp: String(isBasic ? Math.round(vList * (1 + gstPct / 100)) : Math.round(vList)),
+          ...(nextForm.purchaseDiscPct !== ''
+            ? {
+                purchasePrice: String(
+                  calcPriceFromList({
+                    listPrice: vList,
+                    discPct: nextForm.purchaseDiscPct,
+                    isBasicPlusGst: isBasic,
+                    gstPct,
+                  })
+                ),
+              }
+            : {}),
+          ...(nextForm.sellingDiscPct !== ''
+            ? {
+                price: String(
+                  calcPriceFromList({
+                    listPrice: vList,
+                    discPct: nextForm.sellingDiscPct,
+                    isBasicPlusGst: isBasic,
+                    gstPct,
+                  })
+                ),
+              }
+            : {}),
+        };
+      });
     }
     return updated;
   };
@@ -486,6 +523,7 @@ export default function AdminDashboard() {
         {
           id: `var-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
           unit: unitLabel,
+          listPrice: '',
           purchasePrice: '',
           price: '',
           mrp: '',
@@ -504,6 +542,26 @@ export default function AdminDashboard() {
         .map((u, idx) => ({
           id: `var-${Date.now()}-${idx}`,
           unit: u,
+          listPrice: '',
+          purchasePrice: '',
+          price: '',
+          mrp: '',
+          stock: prev.stock || '0',
+        }));
+      return { ...prev, variants: [...existing, ...additions] };
+    });
+  };
+
+  const handleApplyPlumbingSizePreset = () => {
+    setEditingForm((prev) => {
+      const existing = prev.variants || [];
+      const existingUnits = new Set(existing.map((v) => v.unit.trim().toLowerCase()));
+      const additions = ['1/2"', '3/4"', '1"', '1 1/4"', '1 1/2"', '2"']
+        .filter((u) => !existingUnits.has(u.toLowerCase()))
+        .map((u, idx) => ({
+          id: `var-${Date.now()}-${idx}`,
+          unit: u,
+          listPrice: '',
           purchasePrice: '',
           price: '',
           mrp: '',
@@ -514,12 +572,48 @@ export default function AdminDashboard() {
   };
 
   const handleUpdateVariantRow = (idx, field, val) => {
-    setEditingForm((prev) => ({
-      ...prev,
-      variants: (prev.variants || []).map((v, i) =>
-        i === idx ? { ...v, [field]: val } : v
-      ),
-    }));
+    setEditingForm((prev) => {
+      const rule = pricingRules?.[getRuleKey(prev.category, prev.subCategory)];
+      const isBasic = Boolean(rule?.isBasicPlusGst);
+      const gstPct = Number(rule?.gstPct || 18);
+
+      return {
+        ...prev,
+        variants: (prev.variants || []).map((v, i) => {
+          if (i !== idx) return v;
+          const nextRow = { ...v, [field]: val };
+          if (field === 'listPrice') {
+            const vList = Number(val);
+            if (vList > 0) {
+              nextRow.mrp = String(
+                isBasic ? Math.round(vList * (1 + gstPct / 100)) : Math.round(vList)
+              );
+              if (prev.purchaseDiscPct !== '') {
+                nextRow.purchasePrice = String(
+                  calcPriceFromList({
+                    listPrice: vList,
+                    discPct: prev.purchaseDiscPct,
+                    isBasicPlusGst: isBasic,
+                    gstPct,
+                  })
+                );
+              }
+              if (prev.sellingDiscPct !== '') {
+                nextRow.price = String(
+                  calcPriceFromList({
+                    listPrice: vList,
+                    discPct: prev.sellingDiscPct,
+                    isBasicPlusGst: isBasic,
+                    gstPct,
+                  })
+                );
+              }
+            }
+          }
+          return nextRow;
+        }),
+      };
+    });
   };
 
   const handleRemoveVariantRow = (idx) => {
@@ -555,13 +649,13 @@ export default function AdminDashboard() {
     setFormError('');
 
     const rawVariants = (editingForm.variants || []).filter(
-      (v) => v.unit.trim() || Number(v.price) > 0
+      (v) => v.unit.trim() || Number(v.price) > 0 || Number(v.listPrice) > 0
     );
     const cleanVariants = [];
     for (const v of rawVariants) {
       const vPrice = Number(v.price);
       if (!v.unit.trim() || Number.isNaN(vPrice) || vPrice <= 0) {
-        setFormError('Every Pack Option must have a Pack Name (e.g., 20 Ltr) and Selling Price > 0.');
+        setFormError('Every Pack/Size Option must have a Size Name (e.g. 1/2" or 20 Ltr) and Selling Price > 0.');
         return;
       }
       const vMrp = Number(v.mrp) || vPrice;
@@ -570,6 +664,7 @@ export default function AdminDashboard() {
       cleanVariants.push({
         id: v.id || `var-${Date.now()}-${cleanVariants.length}`,
         unit: v.unit.trim(),
+        listPrice: v.listPrice ? Number(v.listPrice) : null,
         price: vPrice,
         mrp: Math.max(vPrice, vMrp),
         purchasePrice: vCost,
@@ -597,7 +692,7 @@ export default function AdminDashboard() {
         : 0;
 
     if (!editingForm.name.trim() || !resolvedUnit) {
-      setFormError('Product name and unit/pack size (or Pack Options) are required.');
+      setFormError('Product name and unit/pack size (or Size Options) are required.');
       return;
     }
     if (Number.isNaN(priceNum) || priceNum <= 0) {
@@ -626,7 +721,9 @@ export default function AdminDashboard() {
         unit: resolvedUnit,
         subCategory: resolvedSub,
         imageUrl: editingForm.imageUrl.trim(),
-        listPrice: editingForm.listPrice ? Number(editingForm.listPrice) : null,
+        listPrice: editingForm.listPrice
+          ? Number(editingForm.listPrice)
+          : lowestVariant?.listPrice || null,
         purchaseDiscPct:
           editingForm.purchaseDiscPct !== '' ? Number(editingForm.purchaseDiscPct) : null,
         sellingDiscPct:
@@ -1367,7 +1464,7 @@ export default function AdminDashboard() {
                   <label>Default Pack / Unit *</label>
                   <input
                     className="input-control"
-                    placeholder="e.g., 20 Ltr, 20mm, 1 Piece"
+                    placeholder="e.g., 1/2&quot;, 20 Ltr, 1 Piece"
                     value={editingForm.unit}
                     onChange={(e) => setEditingForm({ ...editingForm, unit: e.target.value })}
                   />
@@ -1382,7 +1479,7 @@ export default function AdminDashboard() {
                   />
                 </div>
 
-                {/* Company List Price & Auto-Discount Box (Ideal for Plumbing / Fixed Lists) */}
+                {/* Company List Price & Auto-Discount Box */}
                 <div
                   className="form-field full"
                   style={{
@@ -1394,7 +1491,7 @@ export default function AdminDashboard() {
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' }}>
                     <strong style={{ fontSize: '0.84rem', color: 'var(--green-dark)' }}>
-                      Optional: Auto-Calculate from Company List Price (e.g., Plumbing Pipes &amp; Fittings)
+                      Optional: Auto-Calculate from Company List Price (Works on Single Item &amp; All Size Options Below)
                     </strong>
                     <button
                       type="button"
@@ -1407,13 +1504,13 @@ export default function AdminDashboard() {
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px' }}>
                     <div className="form-field">
-                      <label style={{ fontSize: '0.76rem' }}>Company List Price (₹)</label>
+                      <label style={{ fontSize: '0.76rem' }}>Single Item List Price (₹)</label>
                       <input
                         type="number"
                         min="0"
                         step="any"
                         className="input-control"
-                        placeholder="e.g., 220"
+                        placeholder="e.g., 637"
                         value={editingForm.listPrice}
                         onChange={(e) =>
                           setEditingForm((prev) =>
@@ -1430,7 +1527,7 @@ export default function AdminDashboard() {
                         max="95"
                         step="any"
                         className="input-control"
-                        placeholder="e.g., 52"
+                        placeholder="e.g., 62"
                         value={editingForm.purchaseDiscPct}
                         onChange={(e) =>
                           setEditingForm((prev) =>
@@ -1447,7 +1544,7 @@ export default function AdminDashboard() {
                         max="95"
                         step="any"
                         className="input-control"
-                        placeholder="e.g., 35"
+                        placeholder="e.g., 52"
                         value={editingForm.sellingDiscPct}
                         onChange={(e) =>
                           setEditingForm((prev) =>
@@ -1457,6 +1554,160 @@ export default function AdminDashboard() {
                       />
                     </div>
                   </div>
+                </div>
+
+                {/* Multi-Size / Pack Options Editor */}
+                <div
+                  className="form-field full"
+                  style={{
+                    background: 'var(--surface)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 'var(--radius-sm)',
+                    padding: '12px',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '8px',
+                      marginBottom: '8px',
+                    }}
+                  >
+                    <div>
+                      <strong style={{ fontSize: '0.88rem' }}>
+                        Different Sizes / Pack Options (1 Product &rarr; Multiple Sizes like 1/2&quot;, 3/4&quot;, 1&quot;, 1 1/4&quot;)
+                      </strong>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                        Just type <strong>List ₹</strong> on each size row to auto-fill Cost, Sell ₹ &amp; MRP!
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={handleApplyPlumbingSizePreset}
+                      >
+                        + Quick: 1/2&quot; to 2&quot;
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={handleApplyPaintPackPreset}
+                      >
+                        + Quick: 20L / 10L / 4L / 1L
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => handleAddVariantRow('')}
+                      >
+                        + Add Size
+                      </button>
+                    </div>
+                  </div>
+
+                  {(editingForm.variants || []).length > 0 && (
+                    <div style={{ overflowX: 'auto', marginTop: '8px' }}>
+                      <div style={{ minWidth: '640px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        <div
+                          style={{
+                            display: 'grid',
+                            gridTemplateColumns: '1fr 0.9fr 0.9fr 0.9fr 0.9fr 0.7fr auto',
+                            gap: '6px',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            color: 'var(--text-muted)',
+                            padding: '0 2px',
+                          }}
+                        >
+                          <span>Size / Pack *</span>
+                          <span>List ₹</span>
+                          <span>Cost ₹</span>
+                          <span>Sell ₹ *</span>
+                          <span>MRP ₹</span>
+                          <span>Stock</span>
+                          <span>Del</span>
+                        </div>
+
+                        {editingForm.variants.map((v, idx) => (
+                          <div
+                            key={v.id || idx}
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: '1fr 0.9fr 0.9fr 0.9fr 0.9fr 0.7fr auto',
+                              gap: '6px',
+                              alignItems: 'center',
+                            }}
+                          >
+                            <input
+                              className="input-control"
+                              style={{ padding: '6px 8px', fontSize: '0.82rem', fontWeight: 600 }}
+                              placeholder='e.g. 1/2"'
+                              value={v.unit}
+                              onChange={(e) => handleUpdateVariantRow(idx, 'unit', e.target.value)}
+                            />
+                            <input
+                              type="number"
+                              min="0"
+                              className="input-control"
+                              style={{ padding: '6px 8px', fontSize: '0.82rem', borderColor: 'var(--green)' }}
+                              placeholder="List ₹"
+                              value={v.listPrice || ''}
+                              onChange={(e) => handleUpdateVariantRow(idx, 'listPrice', e.target.value)}
+                            />
+                            <input
+                              type="number"
+                              min="0"
+                              className="input-control"
+                              style={{ padding: '6px 8px', fontSize: '0.82rem' }}
+                              placeholder="Cost ₹"
+                              value={v.purchasePrice}
+                              onChange={(e) =>
+                                handleUpdateVariantRow(idx, 'purchasePrice', e.target.value)
+                              }
+                            />
+                            <input
+                              type="number"
+                              min="1"
+                              className="input-control"
+                              style={{ padding: '6px 8px', fontSize: '0.82rem', fontWeight: 700 }}
+                              placeholder="Sell ₹ *"
+                              value={v.price}
+                              onChange={(e) => handleUpdateVariantRow(idx, 'price', e.target.value)}
+                            />
+                            <input
+                              type="number"
+                              min="0"
+                              className="input-control"
+                              style={{ padding: '6px 8px', fontSize: '0.82rem' }}
+                              placeholder="MRP ₹"
+                              value={v.mrp}
+                              onChange={(e) => handleUpdateVariantRow(idx, 'mrp', e.target.value)}
+                            />
+                            <input
+                              type="number"
+                              min="0"
+                              className="input-control"
+                              style={{ padding: '6px 8px', fontSize: '0.82rem' }}
+                              placeholder="Stock"
+                              value={v.stock}
+                              onChange={(e) => handleUpdateVariantRow(idx, 'stock', e.target.value)}
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              onClick={() => handleRemoveVariantRow(idx)}
+                            >
+                              X
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="form-field">
@@ -1475,7 +1726,7 @@ export default function AdminDashboard() {
                     type="number"
                     min="0"
                     className="input-control"
-                    placeholder="Your buying rate (inclusive GST)"
+                    placeholder="Auto-filled if using List Price / Size Options"
                     value={editingForm.purchasePrice}
                     onChange={(e) => setEditingForm({ ...editingForm, purchasePrice: e.target.value })}
                   />
@@ -1485,6 +1736,7 @@ export default function AdminDashboard() {
                   <input
                     type="number"
                     className="input-control"
+                    placeholder="Auto-filled if using List Price / Size Options"
                     value={editingForm.price}
                     onChange={(e) => setEditingForm({ ...editingForm, price: e.target.value })}
                   />
@@ -1521,121 +1773,6 @@ export default function AdminDashboard() {
                     value={editingForm.badge}
                     onChange={(e) => setEditingForm({ ...editingForm, badge: e.target.value })}
                   />
-                </div>
-
-                <div
-                  className="form-field full"
-                  style={{
-                    background: 'var(--surface)',
-                    border: '1px solid var(--border)',
-                    borderRadius: 'var(--radius-sm)',
-                    padding: '12px',
-                  }}
-                >
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexWrap: 'wrap',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: '8px',
-                      marginBottom: '8px',
-                    }}
-                  >
-                    <div>
-                      <strong style={{ fontSize: '0.88rem' }}>
-                        Pack / Size Options (Optional &mdash; shows as &ldquo;Options&rdquo; on 1 card)
-                      </strong>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                        Add 20 Ltr, 10 Ltr, 4 Ltr, 1 Ltr inside a single product so it doesn&apos;t list 4 separate times.
-                      </div>
-                    </div>
-                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={handleApplyPaintPackPreset}
-                      >
-                        + Quick: 20L / 10L / 4L / 1L
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        onClick={() => handleAddVariantRow('')}
-                      >
-                        + Add Pack Option
-                      </button>
-                    </div>
-                  </div>
-
-                  {(editingForm.variants || []).length > 0 && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '8px' }}>
-                      {editingForm.variants.map((v, idx) => (
-                        <div
-                          key={v.id || idx}
-                          style={{
-                            display: 'grid',
-                            gridTemplateColumns: '1.2fr 1fr 1fr 1fr 0.8fr auto',
-                            gap: '6px',
-                            alignItems: 'center',
-                          }}
-                        >
-                          <input
-                            className="input-control"
-                            style={{ padding: '6px 8px', fontSize: '0.82rem' }}
-                            placeholder="Pack (e.g. 20 Ltr)"
-                            value={v.unit}
-                            onChange={(e) => handleUpdateVariantRow(idx, 'unit', e.target.value)}
-                          />
-                          <input
-                            type="number"
-                            min="0"
-                            className="input-control"
-                            style={{ padding: '6px 8px', fontSize: '0.82rem' }}
-                            placeholder="Cost ₹"
-                            value={v.purchasePrice}
-                            onChange={(e) =>
-                              handleUpdateVariantRow(idx, 'purchasePrice', e.target.value)
-                            }
-                          />
-                          <input
-                            type="number"
-                            min="1"
-                            className="input-control"
-                            style={{ padding: '6px 8px', fontSize: '0.82rem', fontWeight: 700 }}
-                            placeholder="Sell ₹ *"
-                            value={v.price}
-                            onChange={(e) => handleUpdateVariantRow(idx, 'price', e.target.value)}
-                          />
-                          <input
-                            type="number"
-                            min="0"
-                            className="input-control"
-                            style={{ padding: '6px 8px', fontSize: '0.82rem' }}
-                            placeholder="MRP ₹"
-                            value={v.mrp}
-                            onChange={(e) => handleUpdateVariantRow(idx, 'mrp', e.target.value)}
-                          />
-                          <input
-                            type="number"
-                            min="0"
-                            className="input-control"
-                            style={{ padding: '6px 8px', fontSize: '0.82rem' }}
-                            placeholder="Stock"
-                            value={v.stock}
-                            onChange={(e) => handleUpdateVariantRow(idx, 'stock', e.target.value)}
-                          />
-                          <button
-                            type="button"
-                            className="btn btn-danger btn-sm"
-                            onClick={() => handleRemoveVariantRow(idx)}
-                          >
-                            X
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
                 </div>
 
                 <div className="form-field full">
@@ -1884,7 +2021,7 @@ export default function AdminDashboard() {
                         <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
                           {p.unit}
                           {Array.isArray(p.variants) && p.variants.length > 0
-                            ? ` • ${p.variants.length} pack options`
+                            ? ` • ${p.variants.length} size options`
                             : ''}
                           {p.gstRate !== undefined && p.gstRate !== null
                             ? ` • ${p.gstRate}% GST`
