@@ -772,7 +772,12 @@ export function StoreProvider({ children }) {
 
   const applySubCategoryDiscountsAdmin = async (categoryName, subCategoryName, rule) => {
     const matching = products.filter(
-      (p) => p.category === categoryName && p.subCategory === subCategoryName && Number(p.mrp) > 0
+      (p) =>
+        p.category === categoryName &&
+        p.subCategory === subCategoryName &&
+        (Number(p.mrp) > 0 ||
+          Number(p.listPrice) > 0 ||
+          (Array.isArray(p.variants) && p.variants.some((v) => Number(v.listPrice || v.mrp) > 0)))
     );
     if (matching.length === 0) {
       showToast('No items with List Price (MRP) found to recalculate.');
@@ -780,22 +785,59 @@ export function StoreProvider({ children }) {
     }
 
     const updates = matching.map((p) => {
+      const hasVariants = Array.isArray(p.variants) && p.variants.length > 0;
+      let updatedVariants = p.variants || [];
+
+      if (hasVariants) {
+        updatedVariants = p.variants.map((v) => {
+          const vBase = Number(v.listPrice || v.mrp || 0);
+          if (vBase <= 0) return v;
+          const vUseBasic = Boolean(v.listPrice) && Boolean(rule.isBasicPlusGst);
+          const vBuy = calcFromList(vBase, rule.purchaseDiscPct, vUseBasic, rule.gstPct);
+          const vSell = Math.max(1, calcFromList(vBase, rule.sellingDiscPct, vUseBasic, rule.gstPct));
+          const vMrp = vUseBasic
+            ? Math.round(vBase * (1 + (Number(rule.gstPct) || 18) / 100))
+            : Math.round(vBase);
+          return {
+            ...v,
+            purchasePrice: vBuy,
+            price: vSell,
+            mrp: Math.max(vSell, vMrp),
+          };
+        });
+      }
+
+      const lowestVar =
+        updatedVariants.length > 0
+          ? [...updatedVariants].sort((a, b) => Number(a.price) - Number(b.price))[0]
+          : null;
+
       const baseList = Number(p.listPrice || p.mrp || 0);
       const useBasic = Boolean(p.listPrice) && Boolean(rule.isBasicPlusGst);
-      const buyPrice = calcFromList(baseList, rule.purchaseDiscPct, useBasic, rule.gstPct);
-      const sellPrice = calcFromList(baseList, rule.sellingDiscPct, useBasic, rule.gstPct);
-      const mrpVal = useBasic
-        ? Math.round(baseList * (1 + (Number(rule.gstPct) || 18) / 100))
-        : Math.round(baseList);
+      const buyPrice =
+        baseList > 0
+          ? calcFromList(baseList, rule.purchaseDiscPct, useBasic, rule.gstPct)
+          : Number(lowestVar?.purchasePrice || p.purchasePrice || 0);
+      const sellPrice =
+        baseList > 0
+          ? Math.max(1, calcFromList(baseList, rule.sellingDiscPct, useBasic, rule.gstPct))
+          : Number(lowestVar?.price || p.price || 1);
+      const mrpVal =
+        baseList > 0
+          ? useBasic
+            ? Math.round(baseList * (1 + (Number(rule.gstPct) || 18) / 100))
+            : Math.round(baseList)
+          : Number(lowestVar?.mrp || p.mrp || sellPrice);
 
       return {
         id: p.id,
         fields: {
-          purchasePrice: buyPrice,
-          price: Math.max(1, sellPrice),
-          mrp: Math.max(sellPrice, mrpVal),
+          purchasePrice: lowestVar ? Number(lowestVar.purchasePrice) : buyPrice,
+          price: lowestVar ? Number(lowestVar.price) : sellPrice,
+          mrp: lowestVar ? Number(lowestVar.mrp) : Math.max(sellPrice, mrpVal),
           purchaseDiscPct: Number(rule.purchaseDiscPct) || 0,
           sellingDiscPct: Number(rule.sellingDiscPct) || 0,
+          ...(hasVariants ? { variants: updatedVariants } : {}),
         },
       };
     });
