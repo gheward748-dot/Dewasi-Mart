@@ -50,13 +50,33 @@ function getStockCostFromSnapshot(snapshot, productMap, categoryFilter, productF
     if (categoryFilter !== 'All' && cat !== categoryFilter) continue;
     if (productFilter !== 'All' && row.productId !== productFilter) continue;
 
+    const gstRaw = row.gstRate ?? prod?.gstRate;
+    const hasGst = gstRaw !== undefined && gstRaw !== null && gstRaw !== '';
+
+    const variants = Array.isArray(row.variants) && row.variants.length > 0 ? row.variants : null;
+    if (variants) {
+      for (const v of variants) {
+        const vQty = Math.max(0, Number(v.stock) || 0);
+        if (vQty <= 0) continue;
+        const vCost = Number(v.purchasePrice ?? row.purchasePrice ?? prod?.purchasePrice ?? 0);
+        if (vCost <= 0 || !hasGst) {
+          missing.push({
+            id: `${row.productId}__${v.id || v.unit}`,
+            name: `${row.name || prod?.name || row.productId} (${v.unit})`,
+            missingCost: vCost <= 0,
+            missingGst: !hasGst,
+          });
+          continue;
+        }
+        totalExGst += stripInclusiveGst(vCost * vQty, Number(gstRaw));
+      }
+      continue;
+    }
+
     const qty = Math.max(0, Number(row.stock) || 0);
     if (qty <= 0) continue;
 
     const costIncl = Number(row.purchasePrice ?? prod?.purchasePrice ?? 0);
-    const gstRaw = row.gstRate ?? prod?.gstRate;
-    const hasGst = gstRaw !== undefined && gstRaw !== null && gstRaw !== '';
-
     if (costIncl <= 0 || !hasGst) {
       missing.push({
         id: row.productId,
@@ -81,12 +101,35 @@ function getLiveInventoryCostExGst(products, categoryFilter, productFilter) {
     if (categoryFilter !== 'All' && p.category !== categoryFilter) continue;
     if (productFilter !== 'All' && p.id !== productFilter) continue;
 
+    const hasGst = p.gstRate !== undefined && p.gstRate !== null && p.gstRate !== '';
+    const variants =
+      Array.isArray(p.variants) && p.variants.length > 0
+        ? p.variants.filter((v) => v && v.unit)
+        : null;
+
+    if (variants) {
+      for (const v of variants) {
+        const vQty = Math.max(0, Number(v.stock) || 0);
+        if (vQty <= 0) continue;
+        const vCost = Number(v.purchasePrice || p.purchasePrice || 0);
+        if (vCost <= 0 || !hasGst) {
+          missing.push({
+            id: `${p.id}__${v.id || v.unit}`,
+            name: `${p.name} (${v.unit})`,
+            missingCost: vCost <= 0,
+            missingGst: !hasGst,
+          });
+          continue;
+        }
+        totalExGst += stripInclusiveGst(vCost * vQty, Number(p.gstRate));
+      }
+      continue;
+    }
+
     const qty = Math.max(0, Number(p.stock) || 0);
     if (qty <= 0) continue;
 
     const costIncl = Number(p.purchasePrice) || 0;
-    const hasGst = p.gstRate !== undefined && p.gstRate !== null && p.gstRate !== '';
-
     if (costIncl <= 0 || !hasGst) {
       missing.push({
         id: p.id,
@@ -173,10 +216,15 @@ function computePeriodSalesAndMargin({
         itemsSubtotal > 0 ? (lineGrossIncl / itemsSubtotal) * orderBillDiscount : 0;
       const lineNetIncl = Math.max(0, lineGrossIncl - proratedBillDisc);
 
+      const variant =
+        item.variantId && Array.isArray(prod?.variants)
+          ? prod.variants.find((v) => v.id === item.variantId) || null
+          : null;
+
       const unitCostIncl =
         Number(item.costPrice) > 0
           ? Number(item.costPrice)
-          : Number(prod?.purchasePrice || 0);
+          : Number(variant?.purchasePrice || prod?.purchasePrice || 0);
       const gstRaw = item.gstRate ?? prod?.gstRate;
       const hasGst = gstRaw !== undefined && gstRaw !== null && gstRaw !== '';
 
@@ -247,10 +295,15 @@ function computePeriodSalesAndMargin({
       const qty = Math.max(0, Number(item.quantity) || 0);
       if (qty <= 0) continue;
 
+      const variant =
+        item.variantId && Array.isArray(prod?.variants)
+          ? prod.variants.find((v) => v.id === item.variantId) || null
+          : null;
+
       const unitCostIncl =
         Number(item.costPrice) > 0
           ? Number(item.costPrice)
-          : Number(prod?.purchasePrice || 0);
+          : Number(variant?.purchasePrice || prod?.purchasePrice || 0);
       const gstRaw = item.gstRate ?? prod?.gstRate;
       const hasGst = gstRaw !== undefined && gstRaw !== null && gstRaw !== '';
 
@@ -341,7 +394,6 @@ export function calculateGmroiInsights({
         inventoryBasis = 'live_stock';
       }
     } else {
-      // Historical closed window with no opening/closing inventory snapshots
       inventoryBasis = 'no_historical_snapshot';
     }
 
@@ -390,9 +442,11 @@ export function calculateGmroiInsights({
     bounds.prevEndYmd
   );
 
-  // Category-wise GMROI breakdown (live inventory basis when current window includes today)
   const categoryBreakdown = [];
-  if (bounds.end >= new Date(todayYmd + 'T00:00:00') || (findClosestSnapshot(snapshots, startDate) && findClosestSnapshot(snapshots, endDate))) {
+  if (
+    bounds.end >= new Date(todayYmd + 'T00:00:00') ||
+    (findClosestSnapshot(snapshots, startDate) && findClosestSnapshot(snapshots, endDate))
+  ) {
     const catNames = new Set([
       ...products.map((p) => p.category).filter(Boolean),
       ...Object.keys(current.byCategory),
@@ -401,7 +455,8 @@ export function calculateGmroiInsights({
       if (category !== 'All' && catName !== category) return;
       const catSales = current.byCategory[catName];
       const catInv = getLiveInventoryCostExGst(products, catName, productId);
-      const marginEx = catSales && !catSales.hasMissing ? catSales.salesExGst - catSales.cogsExGst : null;
+      const marginEx =
+        catSales && !catSales.hasMissing ? catSales.salesExGst - catSales.cogsExGst : null;
       const invEx = catInv.missing.length === 0 ? catInv.totalExGst : null;
       const gmroiVal =
         marginEx !== null && invEx !== null && invEx > 0 ? round2(marginEx / invEx) : null;

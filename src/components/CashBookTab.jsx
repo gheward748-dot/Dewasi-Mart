@@ -304,30 +304,66 @@ export default function CashBookTab({
 
   const matchingCatalogForPurchase = useMemo(() => {
     const q = purSearch.trim().toLowerCase();
-    if (!q) return products.slice(0, 6);
-    return products
-      .filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          (p.sku || '').toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q)
-      )
-      .slice(0, 8);
+    const filtered = !q
+      ? products.slice(0, 6)
+      : products.filter(
+          (p) =>
+            p.name.toLowerCase().includes(q) ||
+            (p.sku || '').toLowerCase().includes(q) ||
+            p.category.toLowerCase().includes(q) ||
+            (Array.isArray(p.variants) &&
+              p.variants.some((v) => (v.unit || '').toLowerCase().includes(q)))
+        );
+
+    const expanded = [];
+    filtered.forEach((p) => {
+      const variants = Array.isArray(p.variants)
+        ? p.variants.filter((v) => v && v.unit)
+        : [];
+      if (variants.length > 0) {
+        variants.forEach((v) => {
+          expanded.push({
+            ...p,
+            _variant: v,
+            _optionKey: `${p.id}__${v.id}`,
+            _displayUnit: v.unit,
+            _displayStock: Number(v.stock ?? p.stock ?? 0),
+            _displayCost: Number(
+              v.purchasePrice || p.purchasePrice || Math.round(Number(v.price || p.price) * 0.8)
+            ),
+          });
+        });
+      } else {
+        expanded.push({
+          ...p,
+          _variant: null,
+          _optionKey: p.id,
+          _displayUnit: p.unit,
+          _displayStock: Number(p.stock || 0),
+          _displayCost: Number(p.purchasePrice || Math.round(Number(p.price) * 0.8)),
+        });
+      }
+    });
+    return expanded.slice(0, 12);
   }, [products, purSearch]);
 
-  const addPurchaseItem = (product) => {
+  const addPurchaseItem = (entry) => {
+    const normVarId = entry._variant ? entry._variant.id : null;
     setPurItems((prev) => {
-      const idx = prev.findIndex((i) => i.productId === product.id);
+      const idx = prev.findIndex(
+        (i) => i.productId === entry.id && (i.variantId || null) === normVarId
+      );
       if (idx !== -1) {
         return prev.map((i, k) => (k === idx ? { ...i, quantity: i.quantity + 1 } : i));
       }
       return [
         ...prev,
         {
-          productId: product.id,
-          name: product.name,
-          unit: product.unit,
-          costPrice: Number(product.purchasePrice || Math.round(product.price * 0.8)),
+          productId: entry.id,
+          variantId: normVarId,
+          name: entry.name,
+          unit: entry._displayUnit || entry.unit,
+          costPrice: entry._displayCost,
           quantity: 1,
         },
       ];
@@ -363,6 +399,7 @@ export default function CashBookTab({
           invoiceNo: supplierInvoice.trim(),
           items: purItems.map((i) => ({
             productId: i.productId,
+            ...(i.variantId ? { variantId: i.variantId } : {}),
             name: i.name,
             unit: i.unit,
             costPrice: Math.max(0, Number(i.costPrice) || 0),
@@ -737,20 +774,20 @@ export default function CashBookTab({
               <div style={{ marginBottom: '12px' }}>
                 <input
                   className="input-control"
-                  placeholder="Search catalog product to add to purchase..."
+                  placeholder="Search catalog product or size to add to purchase..."
                   value={purSearch}
                   onChange={(e) => setPurSearch(e.target.value)}
                 />
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
-                  {matchingCatalogForPurchase.map((p) => (
+                  {matchingCatalogForPurchase.map((entry) => (
                     <button
-                      key={p.id}
+                      key={entry._optionKey}
                       type="button"
                       className="btn btn-secondary btn-sm"
-                      onClick={() => addPurchaseItem(p)}
+                      onClick={() => addPurchaseItem(entry)}
                       style={{ fontSize: '0.78rem' }}
                     >
-                      + {p.name} (Stock: {p.stock})
+                      + {entry.name} ({entry._displayUnit}) &bull; Stock: {entry._displayStock}
                     </button>
                   ))}
                 </div>
@@ -761,7 +798,7 @@ export default function CashBookTab({
                   <table className="data-table" style={{ minWidth: '500px' }}>
                     <thead>
                       <tr>
-                        <th>Item</th>
+                        <th>Item &amp; Size</th>
                         <th>Purchase Rate (₹)</th>
                         <th>Qty Bought</th>
                         <th>Amount</th>
@@ -770,8 +807,13 @@ export default function CashBookTab({
                     </thead>
                     <tbody>
                       {purItems.map((item, idx) => (
-                        <tr key={item.productId}>
-                          <td><strong>{item.name}</strong></td>
+                        <tr key={`${item.productId}__${item.variantId || 'base'}`}>
+                          <td>
+                            <strong>{item.name}</strong>
+                            <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                              {item.unit}
+                            </div>
+                          </td>
                           <td>
                             <input
                               type="number"
@@ -909,7 +951,7 @@ export default function CashBookTab({
                         <td>
                           {(pur.items || []).map((i, idx) => (
                             <div key={idx} style={{ fontSize: '0.8rem' }}>
-                              {i.name} &times; {i.quantity} (@{formatINR(i.costPrice)})
+                              {i.name} {i.unit ? `(${i.unit})` : ''} &times; {i.quantity} (@{formatINR(i.costPrice)})
                             </div>
                           ))}
                         </td>
@@ -993,7 +1035,7 @@ export default function CashBookTab({
                     <td>
                       {(r.items || []).map((i, idx) => (
                         <div key={idx} style={{ fontSize: '0.8rem' }}>
-                          {i.name} &times; {i.quantity}
+                          {i.name} {i.unit ? `(${i.unit})` : ''} &times; {i.quantity}
                         </div>
                       ))}
                     </td>

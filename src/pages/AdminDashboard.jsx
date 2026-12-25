@@ -45,6 +45,51 @@ const EMPTY_FORM = {
   variants: [],
 };
 
+function getProductStockMetrics(p) {
+  const variants = Array.isArray(p.variants)
+    ? p.variants.filter((v) => v && v.unit)
+    : [];
+  if (variants.length > 0) {
+    const totalUnits = variants.reduce(
+      (sum, v) => sum + Math.max(0, Number(v.stock) || 0),
+      0
+    );
+    const totalCostVal = variants.reduce(
+      (sum, v) =>
+        sum +
+        Math.max(0, Number(v.stock) || 0) *
+          Number(v.purchasePrice || p.purchasePrice || 0),
+      0
+    );
+    const totalSaleVal = variants.reduce(
+      (sum, v) =>
+        sum + Math.max(0, Number(v.stock) || 0) * Number(v.price || p.price || 0),
+      0
+    );
+    const hasLow = variants.some((v) => Number(v.stock) > 0 && Number(v.stock) <= 10);
+    const hasOut = variants.some((v) => Number(v.stock) <= 0);
+    return {
+      hasVariants: true,
+      variants,
+      totalUnits,
+      totalCostVal,
+      totalSaleVal,
+      hasLow,
+      hasOut,
+    };
+  }
+  const qty = Math.max(0, Number(p.stock) || 0);
+  return {
+    hasVariants: false,
+    variants: [],
+    totalUnits: qty,
+    totalCostVal: qty * (Number(p.purchasePrice) || 0),
+    totalSaleVal: qty * (Number(p.price) || 0),
+    hasLow: qty > 0 && qty <= 10,
+    hasOut: qty <= 0,
+  };
+}
+
 function compressImageToDataUrl(file, maxSize = 480, quality = 0.75) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -213,8 +258,16 @@ export default function AdminDashboard() {
   };
 
   const metrics = useMemo(() => {
-    const lowStock = products.filter((p) => p.stock > 0 && p.stock <= 10).length;
-    const outOfStock = products.filter((p) => p.stock <= 0).length;
+    let lowStock = 0;
+    let outOfStock = 0;
+    let totalStockCostValue = 0;
+    products.forEach((p) => {
+      const m = getProductStockMetrics(p);
+      if (m.hasLow) lowStock += 1;
+      if (m.hasOut) outOfStock += 1;
+      totalStockCostValue += m.totalCostVal;
+    });
+
     const pendingOrders = adminOrders.filter(
       (o) => o.status === 'Pending Confirmation' || o.status === 'WhatsApp Pending'
     ).length;
@@ -231,11 +284,6 @@ export default function AdminDashboard() {
       if (o.paidAmount === undefined || o.paidAmount === null || o.paidAmount === '') return sum;
       return sum + Math.max(0, Number(o.total) - Number(o.paidAmount) - Number(o.returnCreditApplied || 0));
     }, 0);
-
-    const totalStockCostValue = products.reduce(
-      (sum, p) => sum + Math.max(0, Number(p.stock) || 0) * (Number(p.purchasePrice) || 0),
-      0
-    );
 
     return {
       totalProducts: products.length,
@@ -266,24 +314,31 @@ export default function AdminDashboard() {
     const q = prodSearch.trim().toLowerCase();
     let list = products.filter((p) => {
       const catMatch = prodCategory === 'All' || p.category === prodCategory;
+      const variantMatch =
+        Array.isArray(p.variants) &&
+        p.variants.some((v) => (v.unit || '').toLowerCase().includes(q));
       const queryMatch =
         !q ||
         p.name.toLowerCase().includes(q) ||
         (p.sku || '').toLowerCase().includes(q) ||
         (p.unit || '').toLowerCase().includes(q) ||
-        p.category.toLowerCase().includes(q);
+        p.category.toLowerCase().includes(q) ||
+        variantMatch;
+      const m = getProductStockMetrics(p);
       const stockMatch =
         activeTab !== 'inventory' ||
         stockFilter === 'all' ||
-        (stockFilter === 'low' && p.stock > 0 && p.stock <= 10) ||
-        (stockFilter === 'out' && p.stock <= 0);
+        (stockFilter === 'low' && m.hasLow) ||
+        (stockFilter === 'out' && m.hasOut);
       return catMatch && queryMatch && stockMatch;
     });
 
     if (prodSort === 'name-asc') {
       list = [...list].sort((a, b) => a.name.localeCompare(b.name));
     } else if (prodSort === 'stock-asc') {
-      list = [...list].sort((a, b) => a.stock - b.stock);
+      list = [...list].sort(
+        (a, b) => getProductStockMetrics(a).totalUnits - getProductStockMetrics(b).totalUnits
+      );
     } else if (prodSort === 'price-asc') {
       list = [...list].sort((a, b) => a.price - b.price);
     } else if (prodSort === 'price-desc') {
@@ -295,9 +350,9 @@ export default function AdminDashboard() {
   const stockValuationShown = useMemo(() => {
     return filteredProducts.reduce(
       (acc, p) => {
-        const qty = Math.max(0, Number(p.stock) || 0);
-        acc.atSale += qty * (Number(p.price) || 0);
-        acc.atCost += qty * (Number(p.purchasePrice) || 0);
+        const m = getProductStockMetrics(p);
+        acc.atSale += m.totalSaleVal;
+        acc.atCost += m.totalCostVal;
         return acc;
       },
       { atSale: 0, atCost: 0 }
@@ -676,6 +731,10 @@ export default function AdminDashboard() {
       cleanVariants.length > 0
         ? [...cleanVariants].sort((a, b) => a.price - b.price)[0]
         : null;
+    const totalVariantStock = cleanVariants.reduce(
+      (sum, v) => sum + Math.max(0, Number(v.stock) || 0),
+      0
+    );
 
     const resolvedUnit = editingForm.unit.trim() || lowestVariant?.unit || '';
     const priceNum = Number(editingForm.price) || lowestVariant?.price || 0;
@@ -685,11 +744,9 @@ export default function AdminDashboard() {
       0;
     const mrpNum = Number(editingForm.mrp) || lowestVariant?.mrp || priceNum;
     const stockNum =
-      editingForm.stock !== ''
-        ? Number(editingForm.stock)
-        : lowestVariant
-        ? lowestVariant.stock
-        : 0;
+      cleanVariants.length > 0
+        ? totalVariantStock
+        : Number(editingForm.stock || 0);
 
     if (!editingForm.name.trim() || !resolvedUnit) {
       setFormError('Product name and unit/pack size (or Size Options) are required.');
@@ -784,6 +841,39 @@ export default function AdminDashboard() {
     setCustomStockInputs((prev) => ({ ...prev, [product.id]: '' }));
   };
 
+  const handleQuickVariantStockChange = async (product, variantId, delta) => {
+    const updatedVariants = (product.variants || []).map((v) =>
+      v.id === variantId
+        ? { ...v, stock: Math.max(0, (Number(v.stock) || 0) + delta) }
+        : v
+    );
+    const nextTotal = updatedVariants.reduce(
+      (sum, v) => sum + Math.max(0, Number(v.stock) || 0),
+      0
+    );
+    await saveProductAdmin({ ...product, variants: updatedVariants, stock: nextTotal });
+  };
+
+  const handleSetCustomVariantStock = async (product, variantId) => {
+    const inputKey = `${product.id}__${variantId}`;
+    const raw = customStockInputs[inputKey];
+    if (raw === undefined || raw === '') return;
+    const num = Number(raw);
+    if (Number.isNaN(num) || num < 0) {
+      showToast('Enter a valid stock number (0 or more).');
+      return;
+    }
+    const updatedVariants = (product.variants || []).map((v) =>
+      v.id === variantId ? { ...v, stock: Math.floor(num) } : v
+    );
+    const nextTotal = updatedVariants.reduce(
+      (sum, v) => sum + Math.max(0, Number(v.stock) || 0),
+      0
+    );
+    await saveProductAdmin({ ...product, variants: updatedVariants, stock: nextTotal });
+    setCustomStockInputs((prev) => ({ ...prev, [inputKey]: '' }));
+  };
+
   const handleDeleteOrder = (order) => {
     requireOwnerAuth('Delete Bill / Order', () => {
       if (
@@ -831,7 +921,7 @@ export default function AdminDashboard() {
         p.sellingDiscPct ?? '',
         p.price,
         p.mrp,
-        p.stock,
+        getProductStockMetrics(p).totalUnits,
       ])
     );
     showToast('Downloaded products CSV');
@@ -943,7 +1033,7 @@ export default function AdminDashboard() {
     orders: { title: 'Orders & Billing', sub: 'Manage online orders, counter bills, split payments & PDFs' },
     khata: { title: 'Khata / Debtors Ledger', sub: 'Party-wise credit balances, manual receipts & statements' },
     products: { title: 'Product Catalog', sub: 'Manage items, plumbing discount rules, pack options & photos' },
-    inventory: { title: 'Inventory & Stock Value', sub: 'Track stock levels, alerts & 1-click stock valuation' },
+    inventory: { title: 'Inventory & Stock Value', sub: 'Track stock levels per size, alerts & 1-click stock valuation' },
     cashbook: { title: 'Cash Book, Purchases & Returns', sub: 'Track Cash Drawer, UPI Bank, supplier purchases & returns' },
     reports: { title: 'Reports & Balance Sheet', sub: 'GMROI Insights, Trading P&L, Balance Sheet & CA PDF Export' },
     karigar: { title: 'Karigar Loyalty (Dewasi ID)', sub: 'Approve Dewasi IDs, track profit points & pay bank/UPI requests' },
@@ -1369,7 +1459,7 @@ export default function AdminDashboard() {
                       }}
                     >
                       <span style={{ fontSize: '0.84rem', color: 'var(--text)' }}>
-                        <strong>{dup.name}</strong> ({dup.sku}) &bull; {formatINR(dup.price)} &bull; Stock: {dup.stock}
+                        <strong>{dup.name}</strong> ({dup.sku}) &bull; {formatINR(dup.price)} &bull; Stock: {getProductStockMetrics(dup).totalUnits}
                       </span>
                       <button
                         type="button"
@@ -1464,13 +1554,13 @@ export default function AdminDashboard() {
                   <label>Default Pack / Unit *</label>
                   <input
                     className="input-control"
-                    placeholder="e.g., 1/2&quot;, 20 Ltr, 1 Piece"
+                    placeholder='e.g., 1/2", 20 Ltr, 1 Piece'
                     value={editingForm.unit}
                     onChange={(e) => setEditingForm({ ...editingForm, unit: e.target.value })}
                   />
                 </div>
                 <div className="form-field">
-                  <label>Stock Quantity *</label>
+                  <label>Stock Quantity (Auto-summed if sizes added) *</label>
                   <input
                     type="number"
                     className="input-control"
@@ -1581,7 +1671,7 @@ export default function AdminDashboard() {
                         Different Sizes / Pack Options (1 Product &rarr; Multiple Sizes like 1/2&quot;, 3/4&quot;, 1&quot;, 1 1/4&quot;)
                       </strong>
                       <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                        Just type <strong>List ₹</strong> on each size row to auto-fill Cost, Sell ₹ &amp; MRP!
+                        Just type <strong>List ₹</strong> &amp; <strong>Stock</strong> on each size row!
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -1903,7 +1993,7 @@ export default function AdminDashboard() {
                 type="text"
                 className="input-control"
                 style={{ flex: '1 1 240px' }}
-                placeholder="Search item by name, SKU, or pack size..."
+                placeholder="Search item by name, SKU, or size..."
                 value={prodSearch}
                 onChange={(e) => setProdSearch(e.target.value)}
               />
@@ -1998,78 +2088,83 @@ export default function AdminDashboard() {
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredProducts.map((p) => (
-                    <tr key={p.id}>
-                      <td>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          {p.imageUrl ? (
-                            <img
-                              src={p.imageUrl}
-                              alt={p.name}
-                              style={{ width: '36px', height: '36px', objectFit: 'contain', borderRadius: '6px', border: '1px solid var(--border)', background: '#fff' }}
-                            />
-                          ) : (
-                            <span style={{ fontSize: '0.72rem', color: 'var(--text-light)', padding: '4px 6px', border: '1px solid var(--border)', borderRadius: '6px' }}>
-                              No img
-                            </span>
-                          )}
-                          <span style={{ fontSize: '0.8rem' }}>{p.sku}</span>
-                        </div>
-                      </td>
-                      <td>
-                        <strong>{p.name}</strong>
-                        <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                          {p.unit}
-                          {Array.isArray(p.variants) && p.variants.length > 0
-                            ? ` • ${p.variants.length} size options`
-                            : ''}
-                          {p.gstRate !== undefined && p.gstRate !== null
-                            ? ` • ${p.gstRate}% GST`
-                            : ''}
-                          {p.featured ? ' • Featured' : ''}
-                          {p.bestseller ? ' • Best Seller' : ''}
-                        </div>
-                      </td>
-                      <td>
-                        {p.category}
-                        {(p.subCategory || p.category === 'Paints') && (
-                          <div style={{ fontSize: '0.73rem', color: 'var(--green-dark)' }}>
-                            {p.subCategory || inferPaintSubCategory(p)}
+                  {filteredProducts.map((p) => {
+                    const sm = getProductStockMetrics(p);
+                    return (
+                      <tr key={p.id}>
+                        <td>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            {p.imageUrl ? (
+                              <img
+                                src={p.imageUrl}
+                                alt={p.name}
+                                style={{ width: '36px', height: '36px', objectFit: 'contain', borderRadius: '6px', border: '1px solid var(--border)', background: '#fff' }}
+                              />
+                            ) : (
+                              <span style={{ fontSize: '0.72rem', color: 'var(--text-light)', padding: '4px 6px', border: '1px solid var(--border)', borderRadius: '6px' }}>
+                                No img
+                              </span>
+                            )}
+                            <span style={{ fontSize: '0.8rem' }}>{p.sku}</span>
                           </div>
-                        )}
-                      </td>
-                      <td>
-                        <strong>{formatINR(p.price)}</strong>
-                        <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
-                          Cost: {p.purchasePrice ? formatINR(p.purchasePrice) : 'Not set'}
-                          {p.sellingDiscPct ? ` • -${p.sellingDiscPct}% off List` : ''}
-                        </div>
-                      </td>
-                      <td>
-                        <span className={`status-pill ${p.stock <= 0 ? 'status-out' : p.stock <= 10 ? 'status-low' : 'status-ok'}`}>
-                          {p.stock}
-                        </span>
-                      </td>
-                      <td>
-                        <div style={{ display: 'flex', gap: '6px' }}>
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => handleOpenEdit(p)}
+                        </td>
+                        <td>
+                          <strong>{p.name}</strong>
+                          <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                            {p.unit}
+                            {sm.hasVariants ? ` • ${sm.variants.length} size options` : ''}
+                            {p.gstRate !== undefined && p.gstRate !== null
+                              ? ` • ${p.gstRate}% GST`
+                              : ''}
+                            {p.featured ? ' • Featured' : ''}
+                            {p.bestseller ? ' • Best Seller' : ''}
+                          </div>
+                        </td>
+                        <td>
+                          {p.category}
+                          {(p.subCategory || p.category === 'Paints') && (
+                            <div style={{ fontSize: '0.73rem', color: 'var(--green-dark)' }}>
+                              {p.subCategory || inferPaintSubCategory(p)}
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          <strong>{formatINR(p.price)}</strong>
+                          <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                            Cost: {p.purchasePrice ? formatINR(p.purchasePrice) : 'Not set'}
+                            {p.sellingDiscPct ? ` • -${p.sellingDiscPct}% off List` : ''}
+                          </div>
+                        </td>
+                        <td>
+                          <span
+                            className={`status-pill ${
+                              sm.totalUnits <= 0 ? 'status-out' : sm.hasLow ? 'status-low' : 'status-ok'
+                            }`}
                           >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-danger btn-sm"
-                            onClick={() => handleDeleteProduct(p)}
-                          >
-                            Delete
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                            {sm.totalUnits}
+                          </span>
+                        </td>
+                        <td>
+                          <div style={{ display: 'flex', gap: '6px' }}>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => handleOpenEdit(p)}
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              onClick={() => handleDeleteProduct(p)}
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             )}
@@ -2086,7 +2181,7 @@ export default function AdminDashboard() {
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Product</th>
+                    <th>Product &amp; Size</th>
                     <th>Category</th>
                     <th>Stock Value (Cost)</th>
                     <th>Current Stock</th>
@@ -2095,71 +2190,165 @@ export default function AdminDashboard() {
                 </thead>
                 <tbody>
                   {filteredProducts.map((p) => {
+                    const sm = getProductStockMetrics(p);
                     const statusClass =
-                      p.stock <= 0 ? 'status-out' : p.stock <= 10 ? 'status-low' : 'status-ok';
-                    const itemCostVal = Math.max(0, Number(p.stock) || 0) * (Number(p.purchasePrice) || 0);
+                      sm.totalUnits <= 0 ? 'status-out' : sm.hasLow ? 'status-low' : 'status-ok';
+
                     return (
-                      <tr key={p.id}>
-                        <td>
-                          <strong>{p.name}</strong>
-                          <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                            {p.sku} &bull; {p.unit}
-                          </div>
-                        </td>
-                        <td>{p.category}</td>
-                        <td>
-                          <strong>{formatINR(itemCostVal)}</strong>
-                          <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
-                            @{formatINR(p.purchasePrice || 0)} cost
-                          </div>
-                        </td>
-                        <td>
-                          <span className={`status-pill ${statusClass}`}>{p.stock} units</span>
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => handleQuickStockChange(p, -1)}
-                            >
-                              -1
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => handleQuickStockChange(p, 5)}
-                            >
-                              +5
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-primary btn-sm"
-                              onClick={() => handleQuickStockChange(p, 20)}
-                            >
-                              +20
-                            </button>
-                            <input
-                              type="number"
-                              min="0"
-                              placeholder="Qty"
-                              value={customStockInputs[p.id] ?? ''}
-                              onChange={(e) =>
-                                setCustomStockInputs((prev) => ({ ...prev, [p.id]: e.target.value }))
-                              }
-                              className="input-control"
-                              style={{ width: '74px', padding: '6px 8px', fontSize: '0.82rem' }}
-                            />
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => handleSetCustomStock(p)}
-                            >
-                              Set
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
+                      <React.Fragment key={p.id}>
+                        <tr style={sm.hasVariants ? { background: 'var(--surface)' } : undefined}>
+                          <td>
+                            <strong>{p.name}</strong>
+                            <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                              {p.sku} &bull; {sm.hasVariants ? `${sm.variants.length} sub-sizes` : p.unit}
+                            </div>
+                          </td>
+                          <td>{p.category}</td>
+                          <td>
+                            <strong>{formatINR(sm.totalCostVal)}</strong>
+                            {!sm.hasVariants && (
+                              <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                                @{formatINR(p.purchasePrice || 0)} cost
+                              </div>
+                            )}
+                          </td>
+                          <td>
+                            <span className={`status-pill ${statusClass}`}>
+                              {sm.totalUnits} units{sm.hasVariants ? ' total' : ''}
+                            </span>
+                          </td>
+                          <td>
+                            {sm.hasVariants ? (
+                              <span style={{ fontSize: '0.78rem', color: 'var(--green-dark)', fontWeight: 600 }}>
+                                Adjust each size below &darr;
+                              </span>
+                            ) : (
+                              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => handleQuickStockChange(p, -1)}
+                                >
+                                  -1
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => handleQuickStockChange(p, 5)}
+                                >
+                                  +5
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-primary btn-sm"
+                                  onClick={() => handleQuickStockChange(p, 20)}
+                                >
+                                  +20
+                                </button>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  placeholder="Qty"
+                                  value={customStockInputs[p.id] ?? ''}
+                                  onChange={(e) =>
+                                    setCustomStockInputs((prev) => ({ ...prev, [p.id]: e.target.value }))
+                                  }
+                                  className="input-control"
+                                  style={{ width: '74px', padding: '6px 8px', fontSize: '0.82rem' }}
+                                />
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => handleSetCustomStock(p)}
+                                >
+                                  Set
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+
+                        {/* Sub-Size Stock Rows */}
+                        {sm.hasVariants &&
+                          sm.variants.map((v) => {
+                            const vQty = Math.max(0, Number(v.stock) || 0);
+                            const vCost = Number(v.purchasePrice || p.purchasePrice || 0);
+                            const vStatus =
+                              vQty <= 0 ? 'status-out' : vQty <= 10 ? 'status-low' : 'status-ok';
+                            const inputKey = `${p.id}__${v.id}`;
+
+                            return (
+                              <tr key={inputKey}>
+                                <td style={{ paddingLeft: '28px' }}>
+                                  <strong style={{ color: 'var(--green-dark)' }}>
+                                    &lfloor; {v.unit}
+                                  </strong>
+                                  <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
+                                    Sell: {formatINR(v.price)}
+                                  </div>
+                                </td>
+                                <td style={{ fontSize: '0.76rem', color: 'var(--text-light)' }}>
+                                  Size Option
+                                </td>
+                                <td>
+                                  <strong>{formatINR(vQty * vCost)}</strong>
+                                  <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
+                                    @{formatINR(vCost)} cost
+                                  </div>
+                                </td>
+                                <td>
+                                  <span className={`status-pill ${vStatus}`}>{vQty} units</span>
+                                </td>
+                                <td>
+                                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      onClick={() => handleQuickVariantStockChange(p, v.id, -1)}
+                                    >
+                                      -1
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      onClick={() => handleQuickVariantStockChange(p, v.id, 5)}
+                                    >
+                                      +5
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-primary btn-sm"
+                                      onClick={() => handleQuickVariantStockChange(p, v.id, 20)}
+                                    >
+                                      +20
+                                    </button>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      placeholder="Qty"
+                                      value={customStockInputs[inputKey] ?? ''}
+                                      onChange={(e) =>
+                                        setCustomStockInputs((prev) => ({
+                                          ...prev,
+                                          [inputKey]: e.target.value,
+                                        }))
+                                      }
+                                      className="input-control"
+                                      style={{ width: '74px', padding: '6px 8px', fontSize: '0.82rem' }}
+                                    />
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      onClick={() => handleSetCustomVariantStock(p, v.id)}
+                                    >
+                                      Set
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                      </React.Fragment>
                     );
                   })}
                 </tbody>

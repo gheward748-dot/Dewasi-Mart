@@ -169,6 +169,16 @@ export const dataService = {
         stock: Number(p.stock) || 0,
         purchasePrice: Number(p.purchasePrice) || 0,
         gstRate: p.gstRate ?? null,
+        ...(Array.isArray(p.variants) && p.variants.length > 0
+          ? {
+              variants: p.variants.map((v) => ({
+                id: v.id,
+                unit: v.unit,
+                stock: Number(v.stock) || 0,
+                purchasePrice: Number(v.purchasePrice || p.purchasePrice || 0),
+              })),
+            }
+          : {}),
       })),
     };
 
@@ -400,17 +410,54 @@ export const dataService = {
       let hasUpdates = false;
       snap.docs.forEach((d) => {
         const prod = d.data();
-        const boughtLines = (purchasePayload.items || []).filter((i) => i.productId === d.id);
-        const boughtQty = boughtLines.reduce((sum, i) => sum + Number(i.quantity || 0), 0);
-        if (boughtQty > 0) {
-          hasUpdates = true;
-          const latestCost =
-            Number(boughtLines[boughtLines.length - 1].costPrice) ||
-            Number(prod.purchasePrice || 0);
-          batch.update(doc(db, 'products', d.id), {
-            stock: Number(prod.stock || 0) + boughtQty,
-            purchasePrice: latestCost > 0 ? latestCost : Number(prod.purchasePrice || 0),
+        if (Array.isArray(prod.variants) && prod.variants.length > 0) {
+          let varChanged = false;
+          const updatedVariants = prod.variants.map((v) => {
+            const varLines = (purchasePayload.items || []).filter(
+              (i) => i.productId === d.id && i.variantId === v.id
+            );
+            const varQty = varLines.reduce((sum, i) => sum + Number(i.quantity || 0), 0);
+            if (varQty > 0) {
+              varChanged = true;
+              const latestVarCost =
+                Number(varLines[varLines.length - 1].costPrice) ||
+                Number(v.purchasePrice || 0);
+              return {
+                ...v,
+                stock: Number(v.stock || 0) + varQty,
+                purchasePrice: latestVarCost > 0 ? latestVarCost : Number(v.purchasePrice || 0),
+              };
+            }
+            return v;
           });
+          const baseLines = (purchasePayload.items || []).filter(
+            (i) => i.productId === d.id && !i.variantId
+          );
+          const baseQty = baseLines.reduce((sum, i) => sum + Number(i.quantity || 0), 0);
+          if (varChanged || baseQty > 0) {
+            hasUpdates = true;
+            const totalVarStock = updatedVariants.reduce(
+              (sum, v) => sum + Math.max(0, Number(v.stock || 0)),
+              0
+            );
+            batch.update(doc(db, 'products', d.id), {
+              variants: updatedVariants,
+              stock: varChanged ? totalVarStock : Number(prod.stock || 0) + baseQty,
+            });
+          }
+        } else {
+          const boughtLines = (purchasePayload.items || []).filter((i) => i.productId === d.id);
+          const boughtQty = boughtLines.reduce((sum, i) => sum + Number(i.quantity || 0), 0);
+          if (boughtQty > 0) {
+            hasUpdates = true;
+            const latestCost =
+              Number(boughtLines[boughtLines.length - 1].costPrice) ||
+              Number(prod.purchasePrice || 0);
+            batch.update(doc(db, 'products', d.id), {
+              stock: Number(prod.stock || 0) + boughtQty,
+              purchasePrice: latestCost > 0 ? latestCost : Number(prod.purchasePrice || 0),
+            });
+          }
         }
       });
       if (hasUpdates) {
@@ -453,14 +500,42 @@ export const dataService = {
       let hasUpdates = false;
       snap.docs.forEach((d) => {
         const prod = d.data();
-        const returnedQty = (returnPayload.items || [])
-          .filter((i) => i.productId === d.id)
-          .reduce((sum, i) => sum + Number(i.quantity || 0), 0);
-        if (returnedQty > 0) {
-          hasUpdates = true;
-          batch.update(doc(db, 'products', d.id), {
-            stock: Number(prod.stock || 0) + returnedQty,
+        if (Array.isArray(prod.variants) && prod.variants.length > 0) {
+          let varChanged = false;
+          const updatedVariants = prod.variants.map((v) => {
+            const varRet = (returnPayload.items || [])
+              .filter((i) => i.productId === d.id && i.variantId === v.id)
+              .reduce((sum, i) => sum + Number(i.quantity || 0), 0);
+            if (varRet > 0) {
+              varChanged = true;
+              return { ...v, stock: Number(v.stock || 0) + varRet };
+            }
+            return v;
           });
+          const baseRet = (returnPayload.items || [])
+            .filter((i) => i.productId === d.id && !i.variantId)
+            .reduce((sum, i) => sum + Number(i.quantity || 0), 0);
+          if (varChanged || baseRet > 0) {
+            hasUpdates = true;
+            const totalVarStock = updatedVariants.reduce(
+              (sum, v) => sum + Math.max(0, Number(v.stock || 0)),
+              0
+            );
+            batch.update(doc(db, 'products', d.id), {
+              variants: updatedVariants,
+              stock: varChanged ? totalVarStock : Number(prod.stock || 0) + baseRet,
+            });
+          }
+        } else {
+          const returnedQty = (returnPayload.items || [])
+            .filter((i) => i.productId === d.id)
+            .reduce((sum, i) => sum + Number(i.quantity || 0), 0);
+          if (returnedQty > 0) {
+            hasUpdates = true;
+            batch.update(doc(db, 'products', d.id), {
+              stock: Number(prod.stock || 0) + returnedQty,
+            });
+          }
         }
       });
       if (hasUpdates) {
