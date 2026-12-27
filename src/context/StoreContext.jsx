@@ -211,11 +211,15 @@ export function StoreProvider({ children }) {
               trade: k.trade || 'Painter',
               unlockedPoints: k.unlockedPoints,
               pendingPoints: k.pendingPoints,
+              totalEarnedPoints: (Number(k.unlockedPoints) || 0) + (Number(k.pendingPoints) || 0),
               redeemedPoints: k.redeemedPoints,
               availablePoints: k.availablePoints,
               availableRupees: k.availableRupees,
               totalPayoutRupees: k.totalPayoutRupees,
               ptsPerRs,
+              giftMilestones: Array.isArray(nextSettings?.giftMilestones)
+                ? nextSettings.giftMilestones
+                : null,
               entries: k.entries.map((e) => ({
                 ref: e.orderId,
                 date: e.orderDate,
@@ -921,6 +925,12 @@ export function StoreProvider({ children }) {
     showToast('Payment recorded to Khata!');
   };
 
+  const recordSupplierPaymentsAdmin = async (purchaseUpdates) => {
+    const updated = await dataService.recordPurchasePayments(purchaseUpdates);
+    setAdminPurchases(updated);
+    showToast('Supplier payment recorded to Creditors Khata!');
+  };
+
   const awardKarigarPointsAdmin = async (order, karigar, productsList = products, ordersList = adminOrders) => {
     const calc = calculateBillKarigarReward({
       order,
@@ -1120,7 +1130,7 @@ export function StoreProvider({ children }) {
     setProducts(updatedProducts);
     const snaps = await dataService.saveTodayInventorySnapshot(updatedProducts);
     setInventorySnapshots(snaps);
-    showToast(`Purchase ${newPurchase.id} saved & stock updated!`);
+    showToast(`Purchase ${newPurchase.id} saved!`);
     return newPurchase;
   };
 
@@ -1259,6 +1269,7 @@ export function StoreProvider({ children }) {
     updateOrderStatusAdmin,
     updateOrderDetailsAdmin,
     recordKhataPaymentsAdmin,
+    recordSupplierPaymentsAdmin,
     awardKarigarPointsAdmin,
     saveKarigarAdmin,
     deleteKarigarAdmin,

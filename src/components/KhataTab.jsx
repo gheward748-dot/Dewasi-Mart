@@ -11,23 +11,46 @@ import { CloseIcon } from './Icons';
 
 export default function KhataTab({
   orders,
+  purchases = [],
   returns = [],
   onRecordPayments,
+  onRecordSupplierPayments,
+  onCreatePurchase,
   onOpenBill,
   onOpenQr,
   showToast,
 }) {
+  const [khataMode, setKhataMode] = useState('debtors'); // 'debtors' | 'creditors'
   const [search, setSearch] = useState('');
   const [filterMode, setFilterMode] = useState('due');
   const [expandedKey, setExpandedKey] = useState(null);
-  const [payModalCustomer, setPayModalCustomer] = useState(null);
 
+  // Customer (Debtor) payment modal
+  const [payModalCustomer, setPayModalCustomer] = useState(null);
   const [payCash, setPayCash] = useState('');
   const [payUpi, setPayUpi] = useState('');
   const [payNote, setPayNote] = useState('');
   const [targetBillId, setTargetBillId] = useState('AUTO');
   const [savingPay, setSavingPay] = useState(false);
   const [lastReceipt, setLastReceipt] = useState(null);
+
+  // Supplier (Creditor) payment modal
+  const [payModalSupplier, setPayModalSupplier] = useState(null);
+  const [supPayCash, setSupPayCash] = useState('');
+  const [supPayUpi, setSupPayUpi] = useState('');
+  const [supPayNote, setSupPayNote] = useState('');
+  const [supTargetPurId, setSupTargetPurId] = useState('AUTO');
+  const [savingSupPay, setSavingSupPay] = useState(false);
+
+  // Direct Supplier Credit / Opening Balance form
+  const [showAddCreditor, setShowAddCreditor] = useState(false);
+  const [credName, setCredName] = useState('');
+  const [credPhone, setCredPhone] = useState('');
+  const [credInv, setCredInv] = useState('');
+  const [credTotal, setCredTotal] = useState('');
+  const [credPaid, setCredPaid] = useState('0');
+  const [credNote, setCredNote] = useState('');
+  const [savingCred, setSavingCred] = useState(false);
 
   const customerAccounts = useMemo(() => {
     const map = {};
@@ -162,9 +185,113 @@ export default function KhataTab({
       .sort((a, b) => b.totalDue - a.totalDue);
   }, [orders, returns]);
 
+  const supplierAccounts = useMemo(() => {
+    const map = {};
+
+    purchases.forEach((pur) => {
+      const name = (pur.supplierName || 'Supplier').trim();
+      const key = `sup-${name.toLowerCase()}`;
+      if (!map[key]) {
+        map[key] = {
+          key,
+          name,
+          phone: pur.supplierPhone || '-',
+          village: 'Supplier',
+          totalBilled: 0,
+          totalPaid: 0,
+          totalReturned: 0,
+          totalDue: 0,
+          bills: [],
+          rawEvents: [],
+        };
+      }
+      const acc = map[key];
+      if (acc.phone === '-' && pur.supplierPhone) {
+        acc.phone = pur.supplierPhone;
+      }
+
+      const purTotal = Math.max(0, Number(pur.total) || 0);
+      const purPaid = Math.max(0, Number(pur.paidAmount) || 0);
+      const rawDue = Math.max(0, purTotal - purPaid);
+      const purDue = rawDue < 0.5 ? 0 : Math.round(rawDue);
+
+      acc.totalBilled += purTotal;
+      acc.totalPaid += Math.min(purTotal, purPaid);
+      acc.totalDue += purDue;
+      acc.bills.push({
+        ...pur,
+        purTotal,
+        purPaid,
+        purDue,
+      });
+
+      acc.rawEvents.push({
+        date: pur.createdAt,
+        ref: pur.invoiceNo ? `${pur.id} (${pur.invoiceNo})` : pur.id,
+        particulars:
+          (pur.items || []).length > 0
+            ? `Purchase (${pur.items.length} items)`
+            : pur.note || 'Supplier Credit / Opening Balance',
+        debit: purTotal,
+        credit: 0,
+      });
+
+      const historySum = (pur.paymentHistory || []).reduce(
+        (s, p) => s + (Number(p.amount) || 0),
+        0
+      );
+      const initialPaid = Math.max(0, purPaid - historySum);
+      if (initialPaid > 0) {
+        acc.rawEvents.push({
+          date: pur.createdAt,
+          ref: pur.id,
+          particulars: `Paid on Purchase (${pur.paymentMethod || 'Cash'})`,
+          debit: 0,
+          credit: initialPaid,
+        });
+      }
+
+      (pur.paymentHistory || []).forEach((p) => {
+        acc.rawEvents.push({
+          date: p.date,
+          ref: pur.id,
+          particulars: `Paid to Supplier (${p.method})${p.note ? ' - ' + p.note : ''}`,
+          debit: 0,
+          credit: Number(p.amount) || 0,
+        });
+      });
+    });
+
+    return Object.values(map)
+      .map((acc) => {
+        const sortedEvents = [...acc.rawEvents].sort(
+          (a, b) => new Date(a.date) - new Date(b.date)
+        );
+        let running = 0;
+        const ledgerEntries = sortedEvents.map((ev) => {
+          running = Math.max(0, running + ev.debit - ev.credit);
+          if (running < 0.5) running = 0;
+          return { ...ev, runningBalance: Math.round(running) };
+        });
+
+        return {
+          ...acc,
+          totalDue: Math.round(acc.totalDue),
+          bills: acc.bills.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)),
+          ledgerEntries,
+        };
+      })
+      .sort((a, b) => b.totalDue - a.totalDue);
+  }, [purchases]);
+
   const totalMarketUdhaar = useMemo(
     () => customerAccounts.reduce((s, c) => s + c.totalDue, 0),
     [customerAccounts]
+  );
+
+  const totalSupplierPayable = useMemo(
+    () => supplierAccounts.reduce((s, c) => s + c.totalDue, 0),
+    [supplierAccounts]
   );
 
   const visibleAccounts = useMemo(() => {
@@ -180,6 +307,19 @@ export default function KhataTab({
     });
   }, [customerAccounts, search, filterMode]);
 
+  const visibleSuppliers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return supplierAccounts.filter((s) => {
+      const modeOk = filterMode === 'all' || s.totalDue > 0;
+      const qOk =
+        !q ||
+        s.name.toLowerCase().includes(q) ||
+        s.phone.toLowerCase().includes(q) ||
+        s.bills.some((b) => (b.invoiceNo || '').toLowerCase().includes(q));
+      return modeOk && qOk;
+    });
+  }, [supplierAccounts, search, filterMode]);
+
   const openReceivePayment = (acc) => {
     setPayModalCustomer(acc);
     setPayCash('');
@@ -188,7 +328,16 @@ export default function KhataTab({
     setTargetBillId('AUTO');
   };
 
+  const openPaySupplier = (sup) => {
+    setPayModalSupplier(sup);
+    setSupPayCash('');
+    setSupPayUpi('');
+    setSupPayNote('');
+    setSupTargetPurId('AUTO');
+  };
+
   const totalEntering = Math.round((Number(payCash) || 0) + (Number(payUpi) || 0));
+  const supTotalEntering = Math.round((Number(supPayCash) || 0) + (Number(supPayUpi) || 0));
 
   const handleSavePayment = async (e) => {
     e.preventDefault();
@@ -251,7 +400,6 @@ export default function KhataTab({
           ? 'UPI / PhonePe / GPay'
           : 'Cash';
 
-      // Settle exact billTotal (avoiding leftover paisa decimals) when paying full displayed due
       const exactSettleTarget = Math.max(0, bill.billTotal - bill.billReturnCredit);
       const newPaid =
         appliedTotal >= bill.billDue
@@ -297,6 +445,139 @@ export default function KhataTab({
       showToast(err.message || 'Could not record payment.');
     } finally {
       setSavingPay(false);
+    }
+  };
+
+  const handleSaveSupplierPayment = async (e) => {
+    e.preventDefault();
+    if (!payModalSupplier || !onRecordSupplierPayments) return;
+
+    const cashAmt = Math.max(0, Math.round(Number(supPayCash) || 0));
+    const upiAmt = Math.max(0, Math.round(Number(supPayUpi) || 0));
+    const totalAmt = cashAmt + upiAmt;
+    const dueRounded = Math.round(payModalSupplier.totalDue);
+
+    if (totalAmt <= 0) {
+      showToast('Enter Cash or UPI/Bank amount greater than ₹0.');
+      return;
+    }
+    if (totalAmt > dueRounded) {
+      showToast(
+        `Total (${formatINR(totalAmt)}) cannot exceed supplier payable (${formatINR(dueRounded)}).`
+      );
+      return;
+    }
+
+    const unpaidBills = payModalSupplier.bills.filter((b) => b.purDue > 0);
+    let billsToPay = unpaidBills;
+    if (supTargetPurId !== 'AUTO') {
+      const specific = unpaidBills.find((b) => b.id === supTargetPurId);
+      if (!specific) {
+        showToast('Selected purchase invoice has no pending due.');
+        return;
+      }
+      if (totalAmt > specific.purDue) {
+        showToast(
+          `Invoice ${specific.id} only has ${formatINR(specific.purDue)} due. Choose "Auto" to spread across invoices.`
+        );
+        return;
+      }
+      billsToPay = [specific];
+    }
+
+    let remCash = cashAmt;
+    let remUpi = upiAmt;
+    const nowIso = new Date().toISOString();
+    const updates = [];
+
+    billsToPay.forEach((pur, idx) => {
+      const totalRem = remCash + remUpi;
+      if (totalRem <= 0) return;
+
+      const appliedTotal = Math.min(totalRem, pur.purDue);
+      if (appliedTotal <= 0) return;
+
+      const appliedCash = Math.min(remCash, appliedTotal);
+      const appliedUpi = Math.min(remUpi, appliedTotal - appliedCash);
+      remCash -= appliedCash;
+      remUpi -= appliedUpi;
+
+      const methodStr =
+        appliedCash > 0 && appliedUpi > 0
+          ? 'Cash + UPI'
+          : appliedUpi > 0
+          ? 'UPI / Bank'
+          : 'Cash';
+
+      const newPaid =
+        appliedTotal >= pur.purDue ? pur.purTotal : pur.purPaid + appliedTotal;
+
+      const entry = {
+        id: `SPAY-${Date.now()}-${idx}`,
+        amount: appliedTotal,
+        cashAmount: appliedCash,
+        upiAmount: appliedUpi,
+        method: methodStr,
+        date: nowIso,
+        note: supPayNote.trim(),
+      };
+
+      updates.push({
+        purchaseId: pur.id,
+        paidAmount: newPaid,
+        paymentHistory: [...(pur.paymentHistory || []), entry],
+      });
+    });
+
+    setSavingSupPay(true);
+    try {
+      await onRecordSupplierPayments(updates);
+      setPayModalSupplier(null);
+    } catch (err) {
+      showToast(err.message || 'Could not record supplier payment.');
+    } finally {
+      setSavingSupPay(false);
+    }
+  };
+
+  const handleSaveDirectCreditor = async (e) => {
+    e.preventDefault();
+    if (!onCreatePurchase) return;
+    if (!credName.trim()) {
+      showToast('Enter supplier / creditor name.');
+      return;
+    }
+    const totNum = Math.round(Number(credTotal) || 0);
+    const paidNum = Math.max(0, Math.round(Number(credPaid) || 0));
+    if (totNum <= 0) {
+      showToast('Enter a valid total amount > ₹0.');
+      return;
+    }
+
+    setSavingCred(true);
+    try {
+      await onCreatePurchase(
+        {
+          supplierName: credName.trim(),
+          supplierPhone: credPhone.trim(),
+          invoiceNo: credInv.trim(),
+          items: [],
+          total: totNum,
+          paidAmount: Math.min(totNum, paidNum),
+          paymentMethod: paidNum > 0 ? 'Cash' : 'Credit',
+          note: credNote.trim() || 'Creditor Khata Entry',
+        },
+        false
+      );
+      setCredName('');
+      setCredPhone('');
+      setCredInv('');
+      setCredTotal('');
+      setCredPaid('0');
+      setCredNote('');
+      setShowAddCreditor(false);
+    } finally {
+      setSavingCred(false);
     }
   };
 
@@ -384,7 +665,52 @@ export default function KhataTab({
 
   return (
     <div>
-      {lastReceipt && (
+      {/* Switcher: Debtors (Customers) vs Creditors (Suppliers) */}
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '10px',
+          marginBottom: '14px',
+        }}
+      >
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className={`btn btn-sm ${khataMode === 'debtors' ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => {
+              setKhataMode('debtors');
+              setExpandedKey(null);
+            }}
+          >
+            Debtors Khata (Customers: {formatINR(totalMarketUdhaar)})
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${khataMode === 'creditors' ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => {
+              setKhataMode('creditors');
+              setExpandedKey(null);
+            }}
+          >
+            Creditors Khata (Suppliers: {formatINR(totalSupplierPayable)})
+          </button>
+        </div>
+
+        {khataMode === 'creditors' && onCreatePurchase && (
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => setShowAddCreditor((v) => !v)}
+          >
+            {showAddCreditor ? 'Close Form' : '+ Add Supplier Credit / Opening Balance'}
+          </button>
+        )}
+      </div>
+
+      {lastReceipt && khataMode === 'debtors' && (
         <div
           className="alert alert-success"
           style={{
@@ -420,13 +746,103 @@ export default function KhataTab({
         </div>
       )}
 
+      {showAddCreditor && khataMode === 'creditors' && (
+        <form
+          onSubmit={handleSaveDirectCreditor}
+          className="card-box"
+          style={{ marginBottom: '16px', borderColor: 'var(--green)' }}
+        >
+          <h3 style={{ fontSize: '1.05rem', marginBottom: '10px' }}>
+            Add Supplier Credit / Opening Payable (Does Not Change Stock)
+          </h3>
+          <div className="form-grid">
+            <div className="form-field">
+              <label>Supplier / Creditor Name *</label>
+              <input
+                className="input-control"
+                placeholder="e.g., Jodhpur Paint Agency"
+                value={credName}
+                onChange={(e) => setCredName(e.target.value)}
+                autoFocus
+              />
+            </div>
+            <div className="form-field">
+              <label>Supplier Phone (optional)</label>
+              <input
+                type="tel"
+                maxLength={10}
+                className="input-control"
+                placeholder="10-digit mobile"
+                value={credPhone}
+                onChange={(e) => setCredPhone(e.target.value)}
+              />
+            </div>
+            <div className="form-field">
+              <label>Bill / Invoice No. (optional)</label>
+              <input
+                className="input-control"
+                placeholder="e.g., OP-BAL or INV-102"
+                value={credInv}
+                onChange={(e) => setCredInv(e.target.value)}
+              />
+            </div>
+            <div className="form-field">
+              <label>Total Credit Amount (₹) *</label>
+              <input
+                type="number"
+                min="1"
+                className="input-control"
+                placeholder="Total payable ₹"
+                value={credTotal}
+                onChange={(e) => setCredTotal(e.target.value)}
+              />
+            </div>
+            <div className="form-field">
+              <label>Already Paid (₹)</label>
+              <input
+                type="number"
+                min="0"
+                className="input-control"
+                value={credPaid}
+                onChange={(e) => setCredPaid(e.target.value)}
+              />
+            </div>
+            <div className="form-field">
+              <label>Note / Remarks</label>
+              <input
+                className="input-control"
+                placeholder="e.g., Opening Udhaar balance"
+                value={credNote}
+                onChange={(e) => setCredNote(e.target.value)}
+              />
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>
+            <button type="submit" className="btn btn-primary btn-sm" disabled={savingCred}>
+              {savingCred ? 'Saving...' : 'Save to Creditors Khata'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowAddCreditor(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
       <div className="card-box" style={{ padding: '14px 16px', marginBottom: '16px' }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
           <input
             type="text"
             className="input-control"
             style={{ flex: '1 1 240px' }}
-            placeholder="Search debtor by name, phone, or village..."
+            placeholder={
+              khataMode === 'debtors'
+                ? 'Search debtor by name, phone, or village...'
+                : 'Search supplier / creditor by name, phone, or invoice...'
+            }
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -435,14 +851,14 @@ export default function KhataTab({
             className={`btn btn-sm ${filterMode === 'due' ? 'btn-primary' : 'btn-secondary'}`}
             onClick={() => setFilterMode('due')}
           >
-            Unpaid Debtors Only
+            {khataMode === 'debtors' ? 'Unpaid Debtors Only' : 'Unpaid Suppliers Only'}
           </button>
           <button
             type="button"
             className={`btn btn-sm ${filterMode === 'all' ? 'btn-primary' : 'btn-secondary'}`}
             onClick={() => setFilterMode('all')}
           >
-            All Parties ({customerAccounts.length})
+            All Parties ({khataMode === 'debtors' ? customerAccounts.length : supplierAccounts.length})
           </button>
         </div>
         <div
@@ -455,198 +871,347 @@ export default function KhataTab({
             color: 'var(--text-muted)',
           }}
         >
-          <span>Showing {visibleAccounts.length} party ledger(s)</span>
           <span>
-            Total Market Debtors (Receivables):{' '}
-            <strong style={{ color: 'var(--danger)' }}>{formatINR(totalMarketUdhaar)}</strong>
+            Showing{' '}
+            {khataMode === 'debtors' ? visibleAccounts.length : visibleSuppliers.length} party
+            ledger(s)
           </span>
+          {khataMode === 'debtors' ? (
+            <span>
+              Total Market Debtors (Receivables):{' '}
+              <strong style={{ color: 'var(--danger)' }}>{formatINR(totalMarketUdhaar)}</strong>
+            </span>
+          ) : (
+            <span>
+              Total Supplier Creditors (Payables):{' '}
+              <strong style={{ color: 'var(--danger)' }}>{formatINR(totalSupplierPayable)}</strong>
+            </span>
+          )}
         </div>
       </div>
 
-      {visibleAccounts.length === 0 ? (
-        <div className="card-box" style={{ padding: '32px', textAlign: 'center', color: 'var(--text-muted)' }}>
-          {filterMode === 'due'
-            ? 'No pending Udhaar balances right now!'
-            : 'No Khata / Counter bills recorded yet.'}
-        </div>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          {visibleAccounts.map((acc) => {
-            const isOpen = expandedKey === acc.key;
-            return (
-              <div key={acc.key} className="card-box" style={{ padding: '16px' }}>
-                <div
-                  style={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: '12px',
-                  }}
-                >
-                  <div>
-                    <strong style={{ fontSize: '1.05rem' }}>{acc.name}</strong>
-                    <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-                      Phone: <strong>{acc.phone}</strong>
-                      {acc.village ? ` • ${acc.village}` : ''} &bull; {acc.bills.length} bill(s)
-                    </div>
-                    <div style={{ fontSize: '0.8rem', color: 'var(--text-light)', marginTop: '2px' }}>
-                      Billed: {formatINR(acc.totalBilled)} | Paid: {formatINR(acc.totalPaid)}
-                      {acc.totalReturned > 0 ? ` | Returns: ${formatINR(acc.totalReturned)}` : ''}
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
-                    <div style={{ textAlign: 'right', marginRight: '8px' }}>
-                      <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                        BALANCE DUE
+      {/* DEBTORS (CUSTOMERS) LIST */}
+      {khataMode === 'debtors' &&
+        (visibleAccounts.length === 0 ? (
+          <div className="card-box" style={{ padding: '32px', textAlign: 'center', color: 'var(--text-muted)' }}>
+            {filterMode === 'due'
+              ? 'No pending Udhaar balances right now!'
+              : 'No Khata / Counter bills recorded yet.'}
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            {visibleAccounts.map((acc) => {
+              const isOpen = expandedKey === acc.key;
+              return (
+                <div key={acc.key} className="card-box" style={{ padding: '16px' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '12px',
+                    }}
+                  >
+                    <div>
+                      <strong style={{ fontSize: '1.05rem' }}>{acc.name}</strong>
+                      <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                        Phone: <strong>{acc.phone}</strong>
+                        {acc.village ? ` • ${acc.village}` : ''} &bull; {acc.bills.length} bill(s)
                       </div>
-                      <strong
-                        style={{
-                          fontSize: '1.15rem',
-                          color: acc.totalDue > 0 ? 'var(--danger)' : 'var(--green-dark)',
-                        }}
-                      >
-                        {formatINR(acc.totalDue)}
-                      </strong>
+                      <div style={{ fontSize: '0.8rem', color: 'var(--text-light)', marginTop: '2px' }}>
+                        Billed: {formatINR(acc.totalBilled)} | Paid: {formatINR(acc.totalPaid)}
+                        {acc.totalReturned > 0 ? ` | Returns: ${formatINR(acc.totalReturned)}` : ''}
+                      </div>
                     </div>
 
-                    {acc.totalDue > 0 && (
-                      <>
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-sm"
-                          onClick={() => openReceivePayment(acc)}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+                      <div style={{ textAlign: 'right', marginRight: '8px' }}>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                          BALANCE DUE
+                        </div>
+                        <strong
+                          style={{
+                            fontSize: '1.15rem',
+                            color: acc.totalDue > 0 ? 'var(--danger)' : 'var(--green-dark)',
+                          }}
                         >
-                          + Receive Payment
-                        </button>
-                        {onOpenQr && (
+                          {formatINR(acc.totalDue)}
+                        </strong>
+                      </div>
+
+                      {acc.totalDue > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={() => openReceivePayment(acc)}
+                          >
+                            + Receive Payment
+                          </button>
+                          {onOpenQr && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => onOpenQr(acc.totalDue, `Udhaar ${acc.name}`)}
+                            >
+                              QR
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
-                            onClick={() => onOpenQr(acc.totalDue, `Udhaar ${acc.name}`)}
+                            onClick={() => sendWhatsAppReminderWithPdf(acc)}
+                            title="Shares Bill/Ledger PDF on mobile or downloads PDF + opens WhatsApp on PC"
                           >
-                            QR
+                            Remind + PDF
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => sendWhatsAppReminderWithPdf(acc)}
-                          title="Shares Bill/Ledger PDF on mobile or downloads PDF + opens WhatsApp on PC"
-                        >
-                          Remind + PDF
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => handleCopyBillImage(acc)}
-                          title="Copies Bill + UPI QR image — press Ctrl+V in WhatsApp!"
-                        >
-                          Copy Bill Img
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => sendWhatsAppReminderText(acc)}
-                        >
-                          Text
-                        </button>
-                      </>
-                    )}
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => handleCopyBillImage(acc)}
+                            title="Copies Bill + UPI QR image — press Ctrl+V in WhatsApp!"
+                          >
+                            Copy Bill Img
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => sendWhatsAppReminderText(acc)}
+                          >
+                            Text
+                          </button>
+                        </>
+                      )}
 
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => {
-                        downloadLedgerPdf(acc);
-                        showToast('Party Ledger PDF downloaded!');
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          downloadLedgerPdf(acc);
+                          showToast('Party Ledger PDF downloaded!');
+                        }}
+                      >
+                        Ledger PDF
+                      </button>
+
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setExpandedKey(isOpen ? null : acc.key)}
+                      >
+                        {isOpen ? 'Hide Ledger ▲' : 'Party Ledger ▼'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {isOpen && (
+                    <div
+                      style={{
+                        marginTop: '14px',
+                        paddingTop: '14px',
+                        borderTop: '1px solid var(--border)',
                       }}
                     >
-                      Ledger PDF
-                    </button>
+                      <strong style={{ fontSize: '0.88rem', display: 'block', marginBottom: '8px' }}>
+                        Debtor Statement / Ledger (Debit &amp; Credit History)
+                      </strong>
+                      <div className="table-wrap" style={{ marginBottom: '14px' }}>
+                        <table className="data-table" style={{ minWidth: '580px' }}>
+                          <thead>
+                            <tr>
+                              <th>Date</th>
+                              <th>Ref No.</th>
+                              <th>Particulars</th>
+                              <th>Debit (Bill)</th>
+                              <th>Credit (Paid/Ret)</th>
+                              <th>Running Balance</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {acc.ledgerEntries.map((row, idx) => (
+                              <tr key={`${row.ref}-${idx}`}>
+                                <td>{new Date(row.date).toLocaleDateString('en-IN')}</td>
+                                <td>
+                                  <strong>{row.ref}</strong>
+                                </td>
+                                <td>{row.particulars}</td>
+                                <td style={{ color: row.debit > 0 ? 'var(--text)' : 'var(--text-light)' }}>
+                                  {row.debit > 0 ? formatINR(row.debit) : '-'}
+                                </td>
+                                <td style={{ color: row.credit > 0 ? 'var(--green-dark)' : 'var(--text-light)', fontWeight: row.credit > 0 ? 700 : 400 }}>
+                                  {row.credit > 0 ? formatINR(row.credit) : '-'}
+                                </td>
+                                <td>
+                                  <span className={`status-pill ${row.runningBalance > 0 ? 'status-out' : 'status-ok'}`}>
+                                    {formatINR(row.runningBalance)} {row.runningBalance > 0 ? 'Dr' : ''}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
 
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => setExpandedKey(isOpen ? null : acc.key)}
-                    >
-                      {isOpen ? 'Hide Ledger ▲' : 'Party Ledger ▼'}
-                    </button>
-                  </div>
+                      <strong style={{ fontSize: '0.84rem', display: 'block', marginBottom: '6px' }}>
+                        Quick Open Bills
+                      </strong>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                        {acc.bills.map((b) => (
+                          <button
+                            key={b.id}
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => onOpenBill(b.id)}
+                          >
+                            {b.id} ({formatINR(b.billTotal)}{b.billDue > 0 ? ` • Due ${formatINR(b.billDue)}` : ' • Paid'})
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
+              );
+            })}
+          </div>
+        ))}
 
-                {isOpen && (
+      {/* CREDITORS (SUPPLIERS) LIST */}
+      {khataMode === 'creditors' &&
+        (visibleSuppliers.length === 0 ? (
+          <div className="card-box" style={{ padding: '32px', textAlign: 'center', color: 'var(--text-muted)' }}>
+            {filterMode === 'due'
+              ? 'No pending Supplier Payables right now!'
+              : 'No supplier purchases or creditor records yet.'}
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            {visibleSuppliers.map((sup) => {
+              const isOpen = expandedKey === sup.key;
+              return (
+                <div key={sup.key} className="card-box" style={{ padding: '16px' }}>
                   <div
                     style={{
-                      marginTop: '14px',
-                      paddingTop: '14px',
-                      borderTop: '1px solid var(--border)',
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '12px',
                     }}
                   >
-                    <strong style={{ fontSize: '0.88rem', display: 'block', marginBottom: '8px' }}>
-                      Debtor Statement / Ledger (Debit &amp; Credit History)
-                    </strong>
-                    <div className="table-wrap" style={{ marginBottom: '14px' }}>
-                      <table className="data-table" style={{ minWidth: '580px' }}>
-                        <thead>
-                          <tr>
-                            <th>Date</th>
-                            <th>Ref No.</th>
-                            <th>Particulars</th>
-                            <th>Debit (Bill)</th>
-                            <th>Credit (Paid/Ret)</th>
-                            <th>Running Balance</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {acc.ledgerEntries.map((row, idx) => (
-                            <tr key={`${row.ref}-${idx}`}>
-                              <td>{new Date(row.date).toLocaleDateString('en-IN')}</td>
-                              <td>
-                                <strong>{row.ref}</strong>
-                              </td>
-                              <td>{row.particulars}</td>
-                              <td style={{ color: row.debit > 0 ? 'var(--text)' : 'var(--text-light)' }}>
-                                {row.debit > 0 ? formatINR(row.debit) : '-'}
-                              </td>
-                              <td style={{ color: row.credit > 0 ? 'var(--green-dark)' : 'var(--text-light)', fontWeight: row.credit > 0 ? 700 : 400 }}>
-                                {row.credit > 0 ? formatINR(row.credit) : '-'}
-                              </td>
-                              <td>
-                                <span className={`status-pill ${row.runningBalance > 0 ? 'status-out' : 'status-ok'}`}>
-                                  {formatINR(row.runningBalance)} {row.runningBalance > 0 ? 'Dr' : ''}
-                                </span>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                    <div>
+                      <strong style={{ fontSize: '1.05rem' }}>{sup.name}</strong>
+                      <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                        {sup.phone !== '-' ? `Phone: ${sup.phone} • ` : ''}
+                        {sup.bills.length} purchase bill(s)
+                      </div>
+                      <div style={{ fontSize: '0.8rem', color: 'var(--text-light)', marginTop: '2px' }}>
+                        Total Purchased: {formatINR(sup.totalBilled)} | Paid: {formatINR(sup.totalPaid)}
+                      </div>
                     </div>
 
-                    <strong style={{ fontSize: '0.84rem', display: 'block', marginBottom: '6px' }}>
-                      Quick Open Bills
-                    </strong>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                      {acc.bills.map((b) => (
-                        <button
-                          key={b.id}
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => onOpenBill(b.id)}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+                      <div style={{ textAlign: 'right', marginRight: '8px' }}>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                          PAYABLE DUE
+                        </div>
+                        <strong
+                          style={{
+                            fontSize: '1.15rem',
+                            color: sup.totalDue > 0 ? 'var(--danger)' : 'var(--green-dark)',
+                          }}
                         >
-                          {b.id} ({formatINR(b.billTotal)}{b.billDue > 0 ? ` • Due ${formatINR(b.billDue)}` : ' • Paid'})
+                          {formatINR(sup.totalDue)}
+                        </strong>
+                      </div>
+
+                      {sup.totalDue > 0 && onRecordSupplierPayments && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => openPaySupplier(sup)}
+                        >
+                          + Pay Supplier
                         </button>
-                      ))}
+                      )}
+
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          downloadLedgerPdf(sup);
+                          showToast('Supplier Ledger PDF downloaded!');
+                        }}
+                      >
+                        Ledger PDF
+                      </button>
+
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setExpandedKey(isOpen ? null : sup.key)}
+                      >
+                        {isOpen ? 'Hide Ledger ▲' : 'Supplier Ledger ▼'}
+                      </button>
                     </div>
                   </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
 
+                  {isOpen && (
+                    <div
+                      style={{
+                        marginTop: '14px',
+                        paddingTop: '14px',
+                        borderTop: '1px solid var(--border)',
+                      }}
+                    >
+                      <strong style={{ fontSize: '0.88rem', display: 'block', marginBottom: '8px' }}>
+                        Creditor Statement / Ledger (Purchases &amp; Payments Made)
+                      </strong>
+                      <div className="table-wrap">
+                        <table className="data-table" style={{ minWidth: '580px' }}>
+                          <thead>
+                            <tr>
+                              <th>Date</th>
+                              <th>Ref No.</th>
+                              <th>Particulars</th>
+                              <th>Purchase (Bill)</th>
+                              <th>Paid</th>
+                              <th>Payable Balance</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {sup.ledgerEntries.map((row, idx) => (
+                              <tr key={`${row.ref}-${idx}`}>
+                                <td>{new Date(row.date).toLocaleDateString('en-IN')}</td>
+                                <td>
+                                  <strong>{row.ref}</strong>
+                                </td>
+                                <td>{row.particulars}</td>
+                                <td style={{ color: row.debit > 0 ? 'var(--text)' : 'var(--text-light)' }}>
+                                  {row.debit > 0 ? formatINR(row.debit) : '-'}
+                                </td>
+                                <td style={{ color: row.credit > 0 ? 'var(--green-dark)' : 'var(--text-light)', fontWeight: row.credit > 0 ? 700 : 400 }}>
+                                  {row.credit > 0 ? formatINR(row.credit) : '-'}
+                                </td>
+                                <td>
+                                  <span className={`status-pill ${row.runningBalance > 0 ? 'status-out' : 'status-ok'}`}>
+                                    {formatINR(row.runningBalance)} {row.runningBalance > 0 ? 'Cr' : ''}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ))}
+
+      {/* CUSTOMER (DEBTOR) PAYMENT MODAL */}
       {payModalCustomer && (
         <div
           style={{
@@ -776,6 +1341,145 @@ export default function KhataTab({
                   type="button"
                   className="btn btn-secondary"
                   onClick={() => setPayModalCustomer(null)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* SUPPLIER (CREDITOR) PAYMENT MODAL */}
+      {payModalSupplier && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(16, 24, 20, 0.55)',
+            zIndex: 75,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '14px',
+          }}
+          onClick={() => setPayModalSupplier(null)}
+        >
+          <div
+            className="card-box"
+            style={{ width: '100%', maxWidth: '480px', boxShadow: 'var(--shadow-lg)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+              <h3 style={{ fontSize: '1.15rem' }}>Pay Supplier / Creditor (Cash + UPI)</h3>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setPayModalSupplier(null)}
+              >
+                <CloseIcon size={18} />
+              </button>
+            </div>
+
+            <div className="alert alert-info" style={{ marginBottom: '14px' }}>
+              Supplier: <strong>{payModalSupplier.name}</strong>
+              <br />
+              Total Pending Payable: <strong>{formatINR(payModalSupplier.totalDue)}</strong>
+            </div>
+
+            <form onSubmit={handleSaveSupplierPayment} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                <div className="form-field">
+                  <label>Cash Paid (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="input-control"
+                    placeholder="Type Cash ₹"
+                    value={supPayCash}
+                    onChange={(e) => setSupPayCash(e.target.value)}
+                    autoFocus
+                  />
+                </div>
+                <div className="form-field">
+                  <label>UPI / Bank Paid (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="input-control"
+                    placeholder="Type UPI/NEFT ₹"
+                    value={supPayUpi}
+                    onChange={(e) => setSupPayUpi(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.84rem' }}>
+                <span>
+                  Total Paying: <strong style={{ color: 'var(--green-dark)' }}>{formatINR(supTotalEntering)}</strong>
+                </span>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ fontSize: '0.74rem', padding: '2px 6px' }}
+                    onClick={() => {
+                      setSupPayCash(String(payModalSupplier.totalDue));
+                      setSupPayUpi('');
+                    }}
+                  >
+                    Fill All Cash
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ fontSize: '0.74rem', padding: '2px 6px' }}
+                    onClick={() => {
+                      setSupPayCash('');
+                      setSupPayUpi(String(payModalSupplier.totalDue));
+                    }}
+                  >
+                    Fill All UPI/Bank
+                  </button>
+                </div>
+              </div>
+
+              <div className="form-field">
+                <label>Apply Payment To</label>
+                <select
+                  className="select-control"
+                  value={supTargetPurId}
+                  onChange={(e) => setSupTargetPurId(e.target.value)}
+                >
+                  <option value="AUTO">Auto (Oldest Unpaid Invoices First)</option>
+                  {payModalSupplier.bills
+                    .filter((b) => b.purDue > 0)
+                    .map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.invoiceNo ? `${b.invoiceNo} (${b.id})` : b.id} (Due: {formatINR(b.purDue)})
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div className="form-field">
+                <label>Note (optional)</label>
+                <input
+                  className="input-control"
+                  placeholder="e.g., NEFT ref / RTGS / Cash given to driver"
+                  value={supPayNote}
+                  onChange={(e) => setSupPayNote(e.target.value)}
+                />
+              </div>
+
+              <div style={{ display: 'flex', gap: '10px', marginTop: '6px' }}>
+                <button type="submit" className="btn btn-primary btn-full" disabled={savingSupPay}>
+                  {savingSupPay ? 'Recording...' : 'Save Supplier Payment'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setPayModalSupplier(null)}
                 >
                   Cancel
                 </button>

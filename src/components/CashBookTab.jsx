@@ -4,6 +4,24 @@ import { aiService } from '../services/aiService';
 import SalesReturnModal from './SalesReturnModal';
 import VoiceInputButton from './VoiceInputButton';
 
+function csvCell(value = '') {
+  return `"${String(value).replace(/"/g, '""')}"`;
+}
+
+function downloadCsv(filename, headers, rows) {
+  const lines = [
+    headers.map(csvCell).join(','),
+    ...rows.map((r) => r.map(csvCell).join(',')),
+  ];
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export default function CashBookTab({
   products,
   categoriesList = [],
@@ -54,6 +72,13 @@ export default function CashBookTab({
   const isBankMode = (str = '') => {
     const s = String(str).toLowerCase();
     return s.includes('upi') || s.includes('bank') || s.includes('gpay') || s.includes('phonepe');
+  };
+
+  const toLocalYmd = (val) => {
+    const d = new Date(val);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+      d.getDate()
+    ).padStart(2, '0')}`;
   };
 
   const cashEntries = useMemo(() => {
@@ -157,8 +182,13 @@ export default function CashBookTab({
     });
 
     purchases.forEach((pur) => {
-      const paid = Math.max(0, Number(pur.paidAmount) || 0);
-      if (paid > 0) {
+      const totalPaid = Math.max(0, Number(pur.paidAmount) || 0);
+      const historySum = (pur.paymentHistory || []).reduce(
+        (s, p) => s + (Number(p.amount) || 0),
+        0
+      );
+      const initialPaid = Math.max(0, totalPaid - historySum);
+      if (initialPaid > 0) {
         list.push({
           id: `CB-PUR-${pur.id}`,
           date: pur.createdAt,
@@ -167,9 +197,52 @@ export default function CashBookTab({
           particulars: `Supplier: ${pur.supplierName}${pur.invoiceNo ? ` (Inv: ${pur.invoiceNo})` : ''}`,
           mode: isBankMode(pur.paymentMethod) ? 'UPI / Bank' : 'Cash',
           inflow: 0,
-          outflow: paid,
+          outflow: initialPaid,
         });
       }
+
+      (pur.paymentHistory || []).forEach((p, idx) => {
+        const hasSplit = p.cashAmount !== undefined || p.upiAmount !== undefined;
+        if (hasSplit) {
+          const pCash = Math.max(0, Number(p.cashAmount) || 0);
+          const pUpi = Math.max(0, Number(p.upiAmount) || 0);
+          if (pCash > 0) {
+            list.push({
+              id: `CB-SUP-C-${pur.id}-${idx}`,
+              date: p.date,
+              ref: pur.id,
+              category: 'Supplier Payment',
+              particulars: `Paid Supplier (Cash) — ${pur.supplierName}${p.note ? ` (${p.note})` : ''}`,
+              mode: 'Cash',
+              inflow: 0,
+              outflow: pCash,
+            });
+          }
+          if (pUpi > 0) {
+            list.push({
+              id: `CB-SUP-U-${pur.id}-${idx}`,
+              date: p.date,
+              ref: pur.id,
+              category: 'Supplier Payment',
+              particulars: `Paid Supplier (UPI/Bank) — ${pur.supplierName}${p.note ? ` (${p.note})` : ''}`,
+              mode: 'UPI / Bank',
+              inflow: 0,
+              outflow: pUpi,
+            });
+          }
+        } else if ((Number(p.amount) || 0) > 0) {
+          list.push({
+            id: `CB-SUP-${pur.id}-${idx}`,
+            date: p.date,
+            ref: pur.id,
+            category: 'Supplier Payment',
+            particulars: `Paid Supplier — ${pur.supplierName}${p.note ? ` (${p.note})` : ''}`,
+            mode: isBankMode(p.method) ? 'UPI / Bank' : 'Cash',
+            inflow: 0,
+            outflow: Number(p.amount),
+          });
+        }
+      });
     });
 
     returns.forEach((ret) => {
@@ -245,20 +318,43 @@ export default function CashBookTab({
   const cashMetrics = useMemo(() => {
     let cashInHand = 0;
     let bankBalance = 0;
+    const todayYmd = toLocalYmd(new Date());
+    let todayCashIn = 0;
+    let todayCashOut = 0;
+    let todayUpiIn = 0;
+    let todayUpiOut = 0;
+
     cashEntries.forEach((e) => {
       const delta = e.inflow - e.outflow;
       if (e.mode === 'UPI / Bank') bankBalance += delta;
       else cashInHand += delta;
+
+      if (toLocalYmd(e.date) === todayYmd) {
+        if (e.mode === 'UPI / Bank') {
+          todayUpiIn += e.inflow;
+          todayUpiOut += e.outflow;
+        } else {
+          todayCashIn += e.inflow;
+          todayCashOut += e.outflow;
+        }
+      }
     });
+
     const supplierPayables = purchases.reduce(
       (s, p) => s + Math.max(0, (Number(p.total) || 0) - (Number(p.paidAmount) || 0)),
       0
     );
+
     return {
       cashInHand,
       bankBalance,
       totalLiquid: cashInHand + bankBalance,
       supplierPayables,
+      todayCashIn,
+      todayCashOut,
+      todayNetCash: todayCashIn - todayCashOut,
+      todayUpiIn,
+      todayUpiOut,
     };
   }, [cashEntries, purchases]);
 
@@ -267,11 +363,7 @@ export default function CashBookTab({
       const modeOk = modeFilter === 'All' || e.mode === modeFilter;
       if (!modeOk) return false;
       if (!dateFilter) return true;
-      const d = new Date(e.date);
-      const localYmd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
-        d.getDate()
-      ).padStart(2, '0')}`;
-      return localYmd === dateFilter;
+      return toLocalYmd(e.date) === dateFilter;
     });
   }, [cashEntries, dateFilter, modeFilter]);
 
@@ -286,6 +378,23 @@ export default function CashBookTab({
       ),
     [visibleEntries]
   );
+
+  const handleExportCashBookCsv = () => {
+    downloadCsv(
+      `dewasi-mart-cashbook-${dateFilter || 'all'}.csv`,
+      ['Date/Time', 'Ref', 'Category', 'Particulars', 'Mode', 'Inflow (INR)', 'Outflow (INR)'],
+      visibleEntries.map((e) => [
+        new Date(e.date).toLocaleString('en-IN'),
+        e.ref,
+        e.category,
+        e.particulars,
+        e.mode,
+        e.inflow,
+        e.outflow,
+      ])
+    );
+    showToast('Downloaded Cash Book CSV!');
+  };
 
   const handleSaveExpense = async (e) => {
     e.preventDefault();
@@ -597,7 +706,13 @@ export default function CashBookTab({
       return;
     }
 
-    const paidNum = purPaid === '' ? purTotal : Math.max(0, Number(purPaid) || 0);
+    const paidNum =
+      purPayMode === 'Credit'
+        ? Math.max(0, Number(purPaid) || 0)
+        : purPaid === ''
+        ? purTotal
+        : Math.max(0, Number(purPaid) || 0);
+
     setSavingPur(true);
     try {
       const createdIdMap = {};
@@ -693,11 +808,46 @@ export default function CashBookTab({
           <strong>{formatINR(cashMetrics.totalLiquid)}</strong>
         </div>
         <div className="stat-card">
-          <span>Supplier Payables</span>
+          <span>Supplier Payables (Creditors)</span>
           <strong style={{ color: cashMetrics.supplierPayables > 0 ? 'var(--danger)' : 'var(--text)' }}>
             {formatINR(cashMetrics.supplierPayables)}
           </strong>
         </div>
+      </div>
+
+      {/* Today's Galla (Evening Closing Tally) */}
+      <div
+        className="card-box"
+        style={{
+          padding: '12px 16px',
+          marginBottom: '16px',
+          background: 'var(--green-soft)',
+          borderColor: 'var(--green-border)',
+          display: 'flex',
+          flexWrap: 'wrap',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '12px',
+          fontSize: '0.84rem',
+        }}
+      >
+        <strong style={{ color: 'var(--green-dark)' }}>
+          Today&apos;s Galla ({new Date().toLocaleDateString('en-IN')}):
+        </strong>
+        <span>
+          Cash In: <strong style={{ color: 'var(--green-dark)' }}>+{formatINR(cashMetrics.todayCashIn)}</strong>
+        </span>
+        <span>
+          Cash Out: <strong style={{ color: 'var(--danger)' }}>-{formatINR(cashMetrics.todayCashOut)}</strong>
+        </span>
+        <span>
+          Today Net Cash: <strong>{formatINR(cashMetrics.todayNetCash)}</strong>
+        </span>
+        <span>
+          UPI In / Out:{' '}
+          <strong style={{ color: 'var(--green-dark)' }}>+{formatINR(cashMetrics.todayUpiIn)}</strong> /{' '}
+          <strong style={{ color: 'var(--danger)' }}>-{formatINR(cashMetrics.todayUpiOut)}</strong>
+        </span>
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '10px', marginBottom: '16px' }}>
@@ -727,13 +877,22 @@ export default function CashBookTab({
 
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           {subTab === 'cashbook' && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => setShowExpForm(!showExpForm)}
-            >
-              {showExpForm ? 'Close Form' : '+ Add Expense / Cash Entry'}
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleExportCashBookCsv}
+              >
+                Export CSV
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => setShowExpForm(!showExpForm)}
+              >
+                {showExpForm ? 'Close Form' : '+ Add Expense / Cash Entry'}
+              </button>
+            </>
           )}
           {subTab === 'purchases' && (
             <>
@@ -881,14 +1040,7 @@ export default function CashBookTab({
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    const d = new Date();
-                    setDateFilter(
-                      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
-                        d.getDate()
-                      ).padStart(2, '0')}`
-                    );
-                  }}
+                  onClick={() => setDateFilter(toLocalYmd(new Date()))}
                 >
                   Today
                 </button>
@@ -1310,11 +1462,16 @@ export default function CashBookTab({
                   <select
                     className="select-control"
                     value={purPayMode}
-                    onChange={(e) => setPurPayMode(e.target.value)}
+                    onChange={(e) => {
+                      setPurPayMode(e.target.value);
+                      if (e.target.value === 'Credit' && purPaid === '') {
+                        setPurPaid('0');
+                      }
+                    }}
                   >
                     <option value="Cash">Cash</option>
                     <option value="UPI / Bank">UPI / Bank Transfer</option>
-                    <option value="Credit">Supplier Credit (Udhaar)</option>
+                    <option value="Credit">Supplier Credit (Creditors Khata)</option>
                   </select>
                 </div>
                 <div className="form-field">
@@ -1323,7 +1480,7 @@ export default function CashBookTab({
                     type="number"
                     min="0"
                     className="input-control"
-                    placeholder={`Leave blank for full ${purTotal}`}
+                    placeholder={purPayMode === 'Credit' ? '0 for full credit' : `Leave blank for full ${purTotal}`}
                     value={purPaid}
                     onChange={(e) => setPurPaid(e.target.value)}
                   />

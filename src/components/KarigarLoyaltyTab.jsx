@@ -7,6 +7,14 @@ import {
 } from '../utils/karigarLoyalty';
 import { CloseIcon } from './Icons';
 
+const DEFAULT_GIFT_TIERS = [
+  { pts: 500, title: 'Bronze Partner', gift: 'Starter Gift Target' },
+  { pts: 1500, title: 'Silver Partner', gift: 'Silver Gift Target' },
+  { pts: 3000, title: 'Gold Partner', gift: 'Gold Festival Gift' },
+  { pts: 5000, title: 'Diamond Partner', gift: 'Mega Annual Gift' },
+  { pts: 10000, title: 'Platinum Star', gift: 'VIP Bumper Gift' },
+];
+
 export default function KarigarLoyaltyTab({
   karigars = [],
   karigarPoints = [],
@@ -32,6 +40,7 @@ export default function KarigarLoyaltyTab({
 }) {
   const [search, setSearch] = useState('');
   const [tradeFilter, setTradeFilter] = useState('All');
+  const [sortBy, setSortBy] = useState('earned'); // 'earned' | 'available' | 'name'
   const [expandedId, setExpandedId] = useState(null);
   const [linkTargets, setLinkTargets] = useState({});
   const [busyActionId, setBusyActionId] = useState('');
@@ -47,6 +56,12 @@ export default function KarigarLoyaltyTab({
   const [catPctInputs, setCatPctInputs] = useState(
     loyaltySettings?.categoryProfitPct || {}
   );
+  const [tiersInput, setTiersInput] = useState(() =>
+    Array.isArray(loyaltySettings?.giftMilestones) &&
+    loyaltySettings.giftMilestones.length > 0
+      ? loyaltySettings.giftMilestones
+      : DEFAULT_GIFT_TIERS
+  );
   const [savingSettings, setSavingSettings] = useState(false);
 
   // Add Karigar Form
@@ -57,7 +72,7 @@ export default function KarigarLoyaltyTab({
   const [kNotes, setKNotes] = useState('');
   const [savingKarigar, setSavingKarigar] = useState(false);
 
-  // Edit Existing Karigar Modal (Change Painter <-> Plumber without deleting)
+  // Edit Existing Karigar Modal
   const [editTarget, setEditTarget] = useState(null);
   const [editName, setEditName] = useState('');
   const [editPhone, setEditPhone] = useState('');
@@ -72,7 +87,7 @@ export default function KarigarLoyaltyTab({
   const [selectedKarigarId, setSelectedKarigarId] = useState('');
   const [taggingBill, setTaggingBill] = useState(false);
 
-  // Redeem Modal (Starts empty so you never accidentally wipe out full balance)
+  // Redeem Modal
   const [redeemTarget, setRedeemTarget] = useState(null);
   const [redeemRs, setRedeemRs] = useState('');
   const [redeemPts, setRedeemPts] = useState('');
@@ -82,28 +97,60 @@ export default function KarigarLoyaltyTab({
 
   const ptsPerRs = Math.max(0.01, Number(loyaltySettings?.pointsPerRupee ?? 1) || 1);
 
-  const summaries = useMemo(
-    () =>
-      buildKarigarSummaries({
-        karigars,
-        karigarPoints,
-        karigarRedemptions,
-        orders,
-        products,
-        returns,
-        loyaltySettings,
-      }),
-    [karigars, karigarPoints, karigarRedemptions, orders, products, returns, loyaltySettings]
-  );
+  const activeTiers = useMemo(() => {
+    const base =
+      Array.isArray(loyaltySettings?.giftMilestones) &&
+      loyaltySettings.giftMilestones.length > 0
+        ? loyaltySettings.giftMilestones
+        : DEFAULT_GIFT_TIERS;
+    return [...base].sort((a, b) => Number(a.pts) - Number(b.pts));
+  }, [loyaltySettings?.giftMilestones]);
+
+  const summaries = useMemo(() => {
+    const raw = buildKarigarSummaries({
+      karigars,
+      karigarPoints,
+      karigarRedemptions,
+      orders,
+      products,
+      returns,
+      loyaltySettings,
+    });
+    return raw.map((k) => {
+      const unlockedPts = Number(k.unlockedPoints || 0);
+      const pendingPts = Number(k.pendingPoints || 0);
+      const totalEarnedPts = unlockedPts + pendingPts;
+      const achievedTiers = activeTiers.filter((t) => unlockedPts >= Number(t.pts));
+      const currentTier =
+        achievedTiers.length > 0 ? achievedTiers[achievedTiers.length - 1] : null;
+      const nextTier = activeTiers.find((t) => unlockedPts < Number(t.pts)) || null;
+      return {
+        ...k,
+        totalEarnedPts,
+        currentTier,
+        nextTier,
+      };
+    });
+  }, [
+    karigars,
+    karigarPoints,
+    karigarRedemptions,
+    orders,
+    products,
+    returns,
+    loyaltySettings,
+    activeTiers,
+  ]);
 
   const totals = useMemo(() => {
     return summaries.reduce(
       (acc, k) => ({
+        totalEarnedPts: acc.totalEarnedPts + k.totalEarnedPts,
         availablePts: acc.availablePts + k.availablePoints,
         pendingPts: acc.pendingPts + k.pendingPoints,
         paidRs: acc.paidRs + k.totalPayoutRupees,
       }),
-      { availablePts: 0, pendingPts: 0, paidRs: 0 }
+      { totalEarnedPts: 0, availablePts: 0, pendingPts: 0, paidRs: 0 }
     );
   }, [summaries]);
 
@@ -119,7 +166,7 @@ export default function KarigarLoyaltyTab({
 
   const visibleKarigars = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return summaries.filter((k) => {
+    const list = summaries.filter((k) => {
       const tradeOk = tradeFilter === 'All' || k.trade === tradeFilter;
       const qOk =
         !q ||
@@ -127,7 +174,15 @@ export default function KarigarLoyaltyTab({
         (k.phone || '').toLowerCase().includes(q);
       return tradeOk && qOk;
     });
-  }, [summaries, search, tradeFilter]);
+
+    if (sortBy === 'earned') {
+      return [...list].sort((a, b) => b.totalEarnedPts - a.totalEarnedPts);
+    }
+    if (sortBy === 'available') {
+      return [...list].sort((a, b) => b.availablePoints - a.availablePoints);
+    }
+    return [...list].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  }, [summaries, search, tradeFilter, sortBy]);
 
   const taggedOrderIds = useMemo(
     () => new Set(karigarPoints.map((p) => p.orderId)),
@@ -192,12 +247,22 @@ export default function KarigarLoyaltyTab({
       }
     });
 
+    const cleanTiers = tiersInput
+      .filter((t) => Number(t.pts) > 0 && String(t.title || '').trim())
+      .map((t) => ({
+        pts: Math.round(Number(t.pts)),
+        title: String(t.title).trim(),
+        gift: String(t.gift || 'Gift Target').trim(),
+      }))
+      .sort((a, b) => a.pts - b.pts);
+
     setSavingSettings(true);
     try {
       await onSaveLoyaltySettings({
         defaultProfitPct: pct,
         pointsPerRupee: rate,
         categoryProfitPct: cleanCatPcts,
+        giftMilestones: cleanTiers.length > 0 ? cleanTiers : DEFAULT_GIFT_TIERS,
       });
       setShowSettings(false);
     } finally {
@@ -341,7 +406,12 @@ export default function KarigarLoyaltyTab({
       `Namaste ${k.name} ji,`,
       `Your *Dewasi ID (DEWASI MART, Jojawar)* Loyalty update:`,
       ``,
-      `Unlocked Balance: *${k.availablePoints} Points (${formatINR(k.availableRupees)})*`,
+      `Total Lifetime Points Earned: *${k.totalEarnedPts} Points*`,
+      k.currentTier ? `Current Level: *${k.currentTier.title}*` : null,
+      k.nextTier
+        ? `Next Gift Target: *${k.nextTier.title}* (${k.nextTier.pts - k.unlockedPoints} pts away!)`
+        : null,
+      `Available to Withdraw: *${k.availablePoints} Points (${formatINR(k.availableRupees)})*`,
       k.pendingPoints > 0
         ? `Pending Points (Unlocks after bill payment): *${k.pendingPoints} Points*`
         : null,
@@ -360,7 +430,6 @@ export default function KarigarLoyaltyTab({
 
   return (
     <div>
-      {/* Shareable Portal Link Banner */}
       <div
         className="alert alert-success"
         style={{
@@ -383,7 +452,6 @@ export default function KarigarLoyaltyTab({
         </button>
       </div>
 
-      {/* Pending Karigar ID Approvals */}
       {pendingRegistrations.length > 0 && (
         <div className="card-box" style={{ marginBottom: '16px', borderColor: 'var(--amber)' }}>
           <h3 style={{ fontSize: '1.05rem', marginBottom: '10px', color: 'var(--amber)' }}>
@@ -471,7 +539,6 @@ export default function KarigarLoyaltyTab({
         </div>
       )}
 
-      {/* Pending Bank / UPI Redemption Requests */}
       {pendingRedeemRequests.length > 0 && (
         <div className="card-box" style={{ marginBottom: '16px', borderColor: 'var(--green)' }}>
           <h3 style={{ fontSize: '1.05rem', marginBottom: '10px', color: 'var(--green-dark)' }}>
@@ -559,8 +626,10 @@ export default function KarigarLoyaltyTab({
 
       <div className="admin-stats" style={{ marginTop: 0 }}>
         <div className="stat-card">
-          <span>Painters &amp; Plumbers</span>
-          <strong>{karigars.length}</strong>
+          <span>Total Lifetime Points Awarded ({karigars.length} partners)</span>
+          <strong style={{ color: 'var(--green-dark)' }}>
+            {totals.totalEarnedPts.toLocaleString('en-IN')} pts
+          </strong>
         </div>
         <div className="stat-card">
           <span>Unlocked Points (Payable)</span>
@@ -573,12 +642,11 @@ export default function KarigarLoyaltyTab({
           <strong style={{ color: 'var(--amber)' }}>{totals.pendingPts} pts</strong>
         </div>
         <div className="stat-card">
-          <span>Total Rewards Paid</span>
+          <span>Total Cash/Bank Paid</span>
           <strong>{formatINR(totals.paidRs)}</strong>
         </div>
       </div>
 
-      {/* Action Buttons Row */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '16px', justifyContent: 'space-between' }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
           <button
@@ -612,14 +680,19 @@ export default function KarigarLoyaltyTab({
             setProfitPctInput(String(loyaltySettings?.defaultProfitPct ?? 10));
             setPointsPerRsInput(String(loyaltySettings?.pointsPerRupee ?? 1));
             setCatPctInputs(loyaltySettings?.categoryProfitPct || {});
+            setTiersInput(
+              Array.isArray(loyaltySettings?.giftMilestones) &&
+                loyaltySettings.giftMilestones.length > 0
+                ? loyaltySettings.giftMilestones
+                : DEFAULT_GIFT_TIERS
+            );
             setShowSettings(!showSettings);
           }}
         >
-          Points Settings ({loyaltySettings?.defaultProfitPct ?? 10}% Profit &bull; {ptsPerRs} pt = ₹1)
+          Points &amp; Gift Targets ({loyaltySettings?.defaultProfitPct ?? 10}% Profit &bull; {ptsPerRs} pt = ₹1)
         </button>
       </div>
 
-      {/* Configurable Point Value & Profit % Settings */}
       {showSettings && (
         <form
           onSubmit={handleSaveSettings}
@@ -627,7 +700,7 @@ export default function KarigarLoyaltyTab({
           style={{ marginBottom: '16px', borderColor: 'var(--green)' }}
         >
           <h3 style={{ fontSize: '1.05rem', marginBottom: '10px' }}>
-            Loyalty Points Settings (Editable Anytime)
+            Loyalty Points &amp; Gift Target Settings (Editable Anytime)
           </h3>
           <div className="form-grid" style={{ marginBottom: '12px' }}>
             <div className="form-field">
@@ -655,6 +728,79 @@ export default function KarigarLoyaltyTab({
               <span style={{ fontSize: '0.75rem', color: 'var(--green-dark)', fontWeight: 600 }}>
                 Currently: 100 Points = {formatINR(Math.round(100 / (Number(pointsPerRsInput) || 1)))}
               </span>
+            </div>
+          </div>
+
+          <div style={{ marginBottom: '14px', paddingTop: '10px', borderTop: '1px solid var(--border)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+              <strong style={{ fontSize: '0.84rem' }}>
+                Gift &amp; Target Milestones (Shown inside Karigar&apos;s Dewasi ID App):
+              </strong>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() =>
+                  setTiersInput((prev) => [
+                    ...prev,
+                    { pts: 15000, title: 'Super Star', gift: 'Gift Target' },
+                  ])
+                }
+              >
+                + Add Milestone
+              </button>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              {tiersInput.map((t, idx) => (
+                <div
+                  key={idx}
+                  style={{ display: 'grid', gridTemplateColumns: '110px 1fr 1fr auto', gap: '6px', alignItems: 'center' }}
+                >
+                  <input
+                    type="number"
+                    min="1"
+                    className="input-control"
+                    style={{ padding: '6px 8px', fontSize: '0.82rem', fontWeight: 700 }}
+                    placeholder="Points"
+                    value={t.pts}
+                    onChange={(e) =>
+                      setTiersInput((prev) =>
+                        prev.map((x, k) => (k === idx ? { ...x, pts: e.target.value } : x))
+                      )
+                    }
+                  />
+                  <input
+                    className="input-control"
+                    style={{ padding: '6px 8px', fontSize: '0.82rem' }}
+                    placeholder="Level Title (e.g. Gold Partner)"
+                    value={t.title}
+                    onChange={(e) =>
+                      setTiersInput((prev) =>
+                        prev.map((x, k) => (k === idx ? { ...x, title: e.target.value } : x))
+                      )
+                    }
+                  />
+                  <input
+                    className="input-control"
+                    style={{ padding: '6px 8px', fontSize: '0.82rem' }}
+                    placeholder="Gift Note"
+                    value={t.gift || ''}
+                    onChange={(e) =>
+                      setTiersInput((prev) =>
+                        prev.map((x, k) => (k === idx ? { ...x, gift: e.target.value } : x))
+                      )
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={() =>
+                      setTiersInput((prev) => prev.filter((_, k) => k !== idx))
+                    }
+                  >
+                    X
+                  </button>
+                </div>
+              ))}
             </div>
           </div>
 
@@ -688,7 +834,7 @@ export default function KarigarLoyaltyTab({
 
           <div style={{ display: 'flex', gap: '8px' }}>
             <button type="submit" className="btn btn-primary btn-sm" disabled={savingSettings}>
-              {savingSettings ? 'Saving...' : 'Save Points Settings'}
+              {savingSettings ? 'Saving...' : 'Save Points & Milestones'}
             </button>
             <button
               type="button"
@@ -701,7 +847,6 @@ export default function KarigarLoyaltyTab({
         </form>
       )}
 
-      {/* Add New Karigar Form */}
       {showAddKarigar && (
         <form
           onSubmit={handleAddKarigar}
@@ -768,7 +913,6 @@ export default function KarigarLoyaltyTab({
         </form>
       )}
 
-      {/* Link Existing Bill / Website Order */}
       {showTagBill && (
         <form
           onSubmit={handleTagBillSubmit}
@@ -852,12 +996,11 @@ export default function KarigarLoyaltyTab({
         </form>
       )}
 
-      {/* Search & Trade Filter */}
       <div className="card-box" style={{ padding: '12px 16px', marginBottom: '16px' }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
           <input
             className="input-control"
-            style={{ flex: '1 1 220px' }}
+            style={{ flex: '1 1 200px' }}
             placeholder="Search painter or plumber by name or phone..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -872,10 +1015,18 @@ export default function KarigarLoyaltyTab({
               {t}
             </button>
           ))}
+          <select
+            className="select-control"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+          >
+            <option value="earned">Sort: Highest Total Earned</option>
+            <option value="available">Sort: Highest Balance Due</option>
+            <option value="name">Sort: Name (A - Z)</option>
+          </select>
         </div>
       </div>
 
-      {/* Karigar List */}
       {visibleKarigars.length === 0 ? (
         <div className="card-box" style={{ textAlign: 'center', padding: '32px', color: 'var(--text-muted)' }}>
           No Painters or Plumbers added yet. Click <strong>+ Add Painter / Plumber</strong> above!
@@ -896,16 +1047,27 @@ export default function KarigarLoyaltyTab({
                           Dewasi ID Active
                         </span>
                       )}
+                      {k.currentTier && (
+                        <span
+                          className="status-pill"
+                          style={{ fontSize: '0.68rem', background: '#fef3c7', color: '#92400e' }}
+                        >
+                          {k.currentTier.title}
+                        </span>
+                      )}
                     </div>
                     <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '2px' }}>
                       Phone: <strong>{k.phone || '-'}</strong> &bull; {k.entries.length} bill(s)
                       {k.notes ? ` • ${k.notes}` : ''}
                     </div>
-                    <div style={{ fontSize: '0.76rem', color: 'var(--text-light)', marginTop: '2px' }}>
-                      Earned: {formatINR(k.unlockedRupees)} &minus; Paid: {formatINR(k.redeemedRupees)} ={' '}
-                      <strong style={{ color: k.availableRupees < 0 ? 'var(--danger)' : undefined }}>
-                        {formatINR(k.availableRupees)}
-                      </strong>
+                    <div style={{ fontSize: '0.78rem', color: 'var(--green-dark)', fontWeight: 700, marginTop: '3px' }}>
+                      Total Earned: {k.totalEarnedPts.toLocaleString('en-IN')} pts ({formatINR(k.unlockedRupees)})
+                      {k.nextTier
+                        ? ` • Next Gift: ${k.nextTier.title} (${Math.max(0, k.nextTier.pts - k.unlockedPoints)} pts left)`
+                        : ' • All Targets Hit!'}
+                    </div>
+                    <div style={{ fontSize: '0.74rem', color: 'var(--text-light)', marginTop: '2px' }}>
+                      Paid Out: {formatINR(k.redeemedRupees)} &bull; Remaining: {formatINR(k.availableRupees)}
                     </div>
                   </div>
 
@@ -1109,7 +1271,6 @@ export default function KarigarLoyaltyTab({
         </div>
       )}
 
-      {/* Edit Karigar Modal (Change Painter <-> Plumber without deleting) */}
       {editTarget && (
         <div
           style={{
@@ -1189,7 +1350,6 @@ export default function KarigarLoyaltyTab({
         </div>
       )}
 
-      {/* Redeem / Payout Modal */}
       {redeemTarget && (
         <div
           style={{

@@ -7,7 +7,11 @@ import {
   numberToIndianWords,
   shareBillPdf,
 } from '../services/billPdf';
-import { generateQrDataUrl, getOrderQrDetails } from '../services/upiQr';
+import {
+  generateQrDataUrl,
+  getOrderQrDetails,
+  STORE_UPI_ID,
+} from '../services/upiQr';
 import { CloseIcon } from './Icons';
 
 function escapeHtml(str = '') {
@@ -61,7 +65,7 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
     const subtotal = Number(order.subtotal) || 0;
     const discountNum = Math.max(0, Number(discount) || 0);
     const deliveryNum = Math.max(0, Number(deliveryFee) || 0);
-    const total = Math.max(1, subtotal - discountNum + deliveryNum);
+    const total = Math.max(1, Math.round(subtotal - discountNum + deliveryNum));
 
     const cashNum = Math.max(0, Number(cashPaid) || 0);
     const upiNum = Math.max(0, Number(upiPaid) || 0);
@@ -90,10 +94,11 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
   }, [order, discount, deliveryFee, cashPaid, upiPaid, isPaymentPending, historySum, notes]);
 
   const returnCredit = Number(liveOrder.returnCreditApplied) || 0;
-  const balanceDue =
+  const rawDue =
     liveOrder.paidAmount !== null
       ? Math.max(0, liveOrder.total - liveOrder.paidAmount - returnCredit)
       : liveOrder.total;
+  const balanceDue = rawDue < 0.5 ? 0 : Math.round(rawDue);
 
   const qrDetails = useMemo(
     () =>
@@ -140,8 +145,8 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
     const curUpi = isPaymentPending ? 0 : Math.max(0, Number(upiPaid) || 0);
     const rem = Math.max(0, liveOrder.total - returnCredit - historySum - curCash - curUpi);
 
-    const nextCash = mode === 'cash' ? curCash + rem : curCash;
-    const nextUpi = mode === 'upi' ? curUpi + rem : curUpi;
+    const nextCash = mode === 'cash' ? Math.round((curCash + rem) * 100) / 100 : curCash;
+    const nextUpi = mode === 'upi' ? Math.round((curUpi + rem) * 100) / 100 : curUpi;
 
     setIsPaymentPending(false);
     setCashPaid(String(nextCash));
@@ -190,6 +195,143 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
     } finally {
       setCopyingImg(false);
     }
+  };
+
+  const handleSendWhatsAppText = () => {
+    const cleanPhone = String(liveOrder.customer?.phone || '').replace(/\D/g, '');
+    if (cleanPhone.length < 10) {
+      showToast('Enter a valid 10-digit customer phone on the bill first.');
+      return;
+    }
+    const waPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
+    const itemLines = (liveOrder.items || [])
+      .map(
+        (i, idx) =>
+          `${idx + 1}. ${i.name}${i.unit ? ` (${i.unit})` : ''} x ${i.quantity} = ${formatINR(
+            i.price * i.quantity
+          )}`
+      )
+      .join('\n');
+
+    const msg = [
+      `*DEWASI MART - BILL RECEIPT*`,
+      `Bill No: *${liveOrder.id}*`,
+      `Date: ${new Date(liveOrder.createdAt).toLocaleDateString('en-IN')}`,
+      `Customer: ${liveOrder.customer?.name || 'Customer'}`,
+      ``,
+      itemLines,
+      ``,
+      liveOrder.discount > 0 ? `Discount: - ${formatINR(liveOrder.discount)}` : null,
+      liveOrder.deliveryFee > 0 ? `Delivery: ${formatINR(liveOrder.deliveryFee)}` : null,
+      `*Total: ${formatINR(liveOrder.total)}*`,
+      liveOrder.paidAmount !== null
+        ? `Paid: ${formatINR(liveOrder.paidAmount)} | Balance Due: *${formatINR(balanceDue)}*`
+        : `Payment: Awaiting Payment`,
+      balanceDue > 0 ? `Pay via UPI: ${STORE_UPI_ID}` : null,
+      ``,
+      `Thank you! - DEWASI MART, Jojawar (+91 ${STORE_CONTACT_PLACEHOLDERS.phone})`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    window.open(
+      `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`,
+      '_blank',
+      'noopener,noreferrer'
+    );
+  };
+
+  const handlePrintThermal = () => {
+    const win = window.open('', '_blank', 'width=360,height=680');
+    if (!win) {
+      showToast('Please allow popups to print thermal receipt.');
+      return;
+    }
+
+    const rowsHtml = (liveOrder.items || [])
+      .map(
+        (item) => `
+          <tr>
+            <td style="padding:3px 0;">
+              <strong>${escapeHtml(item.name)}</strong>
+              ${item.unit ? `<br/><span style="font-size:10px;color:#444;">${escapeHtml(item.unit)}</span>` : ''}
+            </td>
+            <td style="text-align:center;padding:3px 2px;">${Number(item.quantity)}</td>
+            <td style="text-align:right;padding:3px 0;">${escapeHtml(formatINR(item.price * item.quantity))}</td>
+          </tr>
+        `
+      )
+      .join('');
+
+    win.document.write(`
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <title>Receipt ${escapeHtml(liveOrder.id)}</title>
+        <style>
+          @page { size: 80mm auto; margin: 4mm; }
+          body { font-family: monospace, Arial, sans-serif; width: 72mm; margin: 0 auto; padding: 6px; color: #000; font-size: 12px; }
+          .center { text-align: center; }
+          .dash { border-top: 1px dashed #000; margin: 6px 0; }
+          table { width: 100%; border-collapse: collapse; font-size: 11px; }
+          th { border-bottom: 1px dashed #000; text-align: left; padding-bottom: 3px; }
+          .row { display: flex; justify-content: space-between; font-size: 12px; margin: 2px 0; }
+          @media print { .no-print { display: none; } }
+        </style>
+      </head>
+      <body>
+        <div class="center">
+          <strong style="font-size:16px;">DEWASI MART</strong><br/>
+          <span style="font-size:10px;">Near Post Office, Jojawar (306022)</span><br/>
+          <span style="font-size:10px;">Ph: +91 ${escapeHtml(STORE_CONTACT_PLACEHOLDERS.phone)}</span>
+        </div>
+        <div class="dash"></div>
+        <div style="font-size:11px;">
+          <div><strong>Bill:</strong> ${escapeHtml(liveOrder.id)}</div>
+          <div><strong>Date:</strong> ${escapeHtml(new Date(liveOrder.createdAt).toLocaleString('en-IN'))}</div>
+          <div><strong>Cust:</strong> ${escapeHtml(liveOrder.customer?.name || 'Walk-in')} (${escapeHtml(liveOrder.customer?.phone || '-')})</div>
+        </div>
+        <div class="dash"></div>
+        <table>
+          <thead>
+            <tr>
+              <th>Item</th>
+              <th style="text-align:center;">Qty</th>
+              <th style="text-align:right;">Amt</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+        <div class="dash"></div>
+        <div class="row"><span>Subtotal:</span><span>${escapeHtml(formatINR(liveOrder.subtotal))}</span></div>
+        ${liveOrder.discount > 0 ? `<div class="row"><span>Discount:</span><span>-${escapeHtml(formatINR(liveOrder.discount))}</span></div>` : ''}
+        ${liveOrder.deliveryFee > 0 ? `<div class="row"><span>Delivery:</span><span>${escapeHtml(formatINR(liveOrder.deliveryFee))}</span></div>` : ''}
+        <div class="row" style="font-size:15px;font-weight:bold;margin-top:4px;">
+          <span>TOTAL:</span><span>${escapeHtml(formatINR(liveOrder.total))}</span>
+        </div>
+        ${
+          liveOrder.paidAmount !== null
+            ? `<div class="row"><span>Paid (${escapeHtml(liveOrder.paymentMethod)}):</span><span>${escapeHtml(formatINR(liveOrder.paidAmount))}</span></div>
+               <div class="row" style="font-weight:bold;"><span>Balance Due:</span><span>${escapeHtml(formatINR(balanceDue))}</span></div>`
+            : `<div class="row" style="font-weight:bold;"><span>Payment:</span><span>Awaiting</span></div>`
+        }
+        ${
+          qrDataUrl
+            ? `<div class="center" style="margin-top:8px;">
+                 <img src="${qrDataUrl}" style="width:96px;height:96px;" /><br/>
+                 <span style="font-size:10px;">UPI: ${escapeHtml(qrDetails.upiId)}</span>
+               </div>`
+            : ''
+        }
+        <div class="dash"></div>
+        <div class="center" style="font-size:10px;">Thank you! Visit DEWASI MART again!</div>
+        <div class="no-print center" style="margin-top:12px;">
+          <button onclick="window.print()" style="background:#15803d;color:#fff;border:none;padding:8px 16px;border-radius:6px;font-weight:bold;cursor:pointer;">Print 80mm Receipt</button>
+        </div>
+      </body>
+      </html>
+    `);
+    win.document.close();
   };
 
   const handlePrint = () => {
@@ -337,7 +479,7 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
         className="card-box"
         style={{
           width: '100%',
-          maxWidth: '780px',
+          maxWidth: '820px',
           maxHeight: '92vh',
           overflowY: 'auto',
           boxShadow: 'var(--shadow-lg)',
@@ -363,7 +505,7 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
             </span>
           </div>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
             <button
               type="button"
               className="btn btn-primary btn-sm"
@@ -371,7 +513,14 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
               disabled={copyingImg}
               title="Copies Bill + UPI QR as an image and opens WhatsApp — press Ctrl+V to send!"
             >
-              {copyingImg ? 'Copying...' : 'Copy Bill Img (Ctrl+V)'}
+              {copyingImg ? 'Copying...' : 'Copy Bill Img'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={handleSendWhatsAppText}
+            >
+              WhatsApp Text
             </button>
             <button
               type="button"
@@ -379,7 +528,7 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
               onClick={handleSharePdf}
               disabled={sharing}
             >
-              {sharing ? 'Preparing PDF...' : 'Share PDF'}
+              {sharing ? 'Preparing...' : 'Share PDF'}
             </button>
             <button
               type="button"
@@ -389,10 +538,13 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
                 showToast('PDF Bill downloaded!');
               }}
             >
-              Download PDF
+              PDF
+            </button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={handlePrintThermal}>
+              Print 80mm
             </button>
             <button type="button" className="btn btn-secondary btn-sm" onClick={handlePrint}>
-              Print
+              Print A4
             </button>
             <button
               type="button"

@@ -474,6 +474,18 @@ export const dataService = {
     return this.getPurchases();
   },
 
+  async recordPurchasePayments(purchaseUpdates = []) {
+    const batch = writeBatch(db);
+    purchaseUpdates.forEach(({ purchaseId, paidAmount, paymentHistory }) => {
+      batch.update(doc(db, 'purchases', purchaseId), {
+        paidAmount,
+        paymentHistory,
+      });
+    });
+    await batch.commit();
+    return this.getPurchases();
+  },
+
   async deletePurchase(purchaseId) {
     await deleteDoc(doc(db, 'purchases', purchaseId));
     return this.getPurchases();

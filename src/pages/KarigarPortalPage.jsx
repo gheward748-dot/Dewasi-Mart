@@ -1,5 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { authEmailToPhone, formatINR, useStore } from '../context/StoreContext';
+
+const DEFAULT_GIFT_TIERS = [
+  { pts: 500, title: 'Bronze Partner', gift: 'Starter Gift Target' },
+  { pts: 1500, title: 'Silver Partner', gift: 'Silver Gift Target' },
+  { pts: 3000, title: 'Gold Partner', gift: 'Gold Festival Gift' },
+  { pts: 5000, title: 'Diamond Partner', gift: 'Mega Annual Gift' },
+  { pts: 10000, title: 'Platinum Star', gift: 'VIP Bumper Gift' },
+];
 
 export default function KarigarPortalPage() {
   const {
@@ -49,7 +57,6 @@ export default function KarigarPortalPage() {
   const [reqNote, setReqNote] = useState('');
   const [submittingReq, setSubmittingReq] = useState(false);
 
-  // Point browser manifest & title to "Dewasi ID" while inside this portal
   useEffect(() => {
     const prevTitle = document.title;
     document.title = 'Dewasi ID — Partner Loyalty';
@@ -179,6 +186,31 @@ export default function KarigarPortalPage() {
   const ptsPerRs = Math.max(0.01, Number(karigarMyPortal?.ptsPerRs || 1));
   const availablePts = Number(karigarMyPortal?.availablePoints || 0);
   const availableRs = Number(karigarMyPortal?.availableRupees || 0);
+  const redeemedPts = Number(karigarMyPortal?.redeemedPoints || 0);
+  const pendingPts = Number(karigarMyPortal?.pendingPoints || 0);
+  const unlockedEarnedPts = Number(
+    karigarMyPortal?.unlockedPoints ?? Math.max(0, availablePts + redeemedPts)
+  );
+  const totalEarnedPts = unlockedEarnedPts + pendingPts;
+  const totalEarnedValueRs = Math.round(totalEarnedPts / ptsPerRs);
+
+  const milestoneProgress = useMemo(() => {
+    const tiers =
+      Array.isArray(karigarMyPortal?.giftMilestones) &&
+      karigarMyPortal.giftMilestones.length > 0
+        ? karigarMyPortal.giftMilestones
+        : DEFAULT_GIFT_TIERS;
+
+    const achieved = tiers.filter((t) => unlockedEarnedPts >= t.pts);
+    const currentTier = achieved.length > 0 ? achieved[achieved.length - 1] : null;
+    const nextTier = tiers.find((t) => unlockedEarnedPts < t.pts) || null;
+    const prevPts = currentTier ? currentTier.pts : 0;
+    const pct = nextTier
+      ? Math.min(100, Math.max(4, Math.round(((unlockedEarnedPts - prevPts) / Math.max(1, nextTier.pts - prevPts)) * 100)))
+      : 100;
+
+    return { tiers, achieved, currentTier, nextTier, pct };
+  }, [karigarMyPortal?.giftMilestones, unlockedEarnedPts]);
 
   const handleReqRsChange = (val) => {
     setReqRs(val);
@@ -532,9 +564,16 @@ export default function KarigarPortalPage() {
               }}
             >
               <div>
-                <span className="status-pill status-ok" style={{ marginBottom: '4px' }}>
-                  Dewasi ID Active &bull; {karigarMyPortal.trade}
-                </span>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                  <span className="status-pill status-ok">
+                    Dewasi ID Active &bull; {karigarMyPortal.trade}
+                  </span>
+                  {milestoneProgress.currentTier && (
+                    <span className="status-pill" style={{ background: '#fef3c7', color: '#92400e' }}>
+                      {milestoneProgress.currentTier.title}
+                    </span>
+                  )}
+                </div>
                 <h1 style={{ fontSize: '1.3rem' }}>{karigarMyPortal.name}</h1>
                 <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
                   Phone: {karigarMyRegistration.phone} &bull; {ptsPerRs} pt = ₹1
@@ -549,6 +588,83 @@ export default function KarigarPortalPage() {
               </button>
             </div>
 
+            {/* Total Lifetime Points Earned & Gift Target Progress */}
+            <div
+              className="card-box"
+              style={{
+                marginBottom: '16px',
+                background: 'linear-gradient(135deg, #14532d 0%, #15803d 100%)',
+                color: '#ffffff',
+                border: 'none',
+              }}
+            >
+              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+                <div>
+                  <div style={{ fontSize: '0.78rem', textTransform: 'uppercase', letterSpacing: '0.04em', color: '#bbf7d0', fontWeight: 700 }}>
+                    Total Points Earned with DEWASI MART
+                  </div>
+                  <div style={{ fontSize: '2rem', fontWeight: 800, lineHeight: 1.15, marginTop: '4px' }}>
+                    {totalEarnedPts.toLocaleString('en-IN')} Points
+                  </div>
+                  <div style={{ fontSize: '0.84rem', color: '#dcfce7', marginTop: '4px' }}>
+                    Total Reward Value Earned: <strong>{formatINR(totalEarnedValueRs)}</strong>
+                    {redeemedPts > 0 ? ` (${redeemedPts.toLocaleString('en-IN')} pts already paid)` : ''}
+                  </div>
+                </div>
+
+                {milestoneProgress.nextTier ? (
+                  <div style={{ textAlign: 'right', background: 'rgba(255,255,255,0.12)', padding: '10px 14px', borderRadius: '10px' }}>
+                    <div style={{ fontSize: '0.74rem', color: '#dcfce7' }}>NEXT GIFT TARGET</div>
+                    <strong style={{ fontSize: '1rem' }}>
+                      {milestoneProgress.nextTier.title} ({milestoneProgress.nextTier.pts.toLocaleString('en-IN')} pts)
+                    </strong>
+                    <div style={{ fontSize: '0.78rem', color: '#fde68a', marginTop: '2px' }}>
+                      Only {(milestoneProgress.nextTier.pts - unlockedEarnedPts).toLocaleString('en-IN')} pts away!
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ background: 'rgba(255,255,255,0.16)', padding: '10px 14px', borderRadius: '10px', fontWeight: 700 }}>
+                    All Gift Targets Unlocked!
+                  </div>
+                )}
+              </div>
+
+              {/* Progress Bar */}
+              <div style={{ marginTop: '14px' }}>
+                <div style={{ height: '10px', borderRadius: '999px', background: 'rgba(255,255,255,0.22)', overflow: 'hidden' }}>
+                  <div
+                    style={{
+                      width: `${milestoneProgress.pct}%`,
+                      height: '100%',
+                      background: '#fde047',
+                      borderRadius: '999px',
+                      transition: 'width 0.3s ease',
+                    }}
+                  />
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '10px' }}>
+                  {milestoneProgress.tiers.map((t) => {
+                    const hit = unlockedEarnedPts >= t.pts;
+                    return (
+                      <span
+                        key={t.pts}
+                        style={{
+                          fontSize: '0.72rem',
+                          fontWeight: 700,
+                          padding: '3px 9px',
+                          borderRadius: '999px',
+                          background: hit ? '#fde047' : 'rgba(255,255,255,0.12)',
+                          color: hit ? '#14532d' : '#dcfce7',
+                        }}
+                      >
+                        {hit ? '✓ ' : ''}{t.title} ({t.pts} pts)
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
             <div className="admin-stats" style={{ marginTop: 0, marginBottom: '16px' }}>
               <div className="stat-card">
                 <span>Available to Redeem</span>
@@ -557,18 +673,20 @@ export default function KarigarPortalPage() {
                 </strong>
               </div>
               <div className="stat-card">
+                <span>Total Lifetime Earned</span>
+                <strong style={{ color: 'var(--green-dark)' }}>
+                  {totalEarnedPts} pts
+                </strong>
+              </div>
+              <div className="stat-card">
                 <span>Pending (Customer Bill Unpaid)</span>
                 <strong style={{ color: 'var(--amber)' }}>
-                  {karigarMyPortal.pendingPoints || 0} pts
+                  {pendingPts} pts
                 </strong>
               </div>
               <div className="stat-card">
                 <span>Total Paid to You</span>
                 <strong>{formatINR(karigarMyPortal.totalPayoutRupees || 0)}</strong>
-              </div>
-              <div className="stat-card">
-                <span>Linked Bills</span>
-                <strong>{(karigarMyPortal.entries || []).length}</strong>
               </div>
             </div>
 
@@ -580,7 +698,7 @@ export default function KarigarPortalPage() {
                 <p style={{ fontSize: '0.86rem', color: availablePts < 0 ? 'var(--danger)' : 'var(--text-muted)' }}>
                   {availablePts < 0
                     ? `Balance is ${availablePts} pts due to a Sales Return on a bill you already redeemed. Future sales will offset this automatically.`
-                    : 'You have 0 unlocked points right now. Points unlock automatically once the bill payment is completed at the shop.'}
+                    : 'You have 0 unlocked points available to withdraw right now. Points unlock automatically once the bill payment is completed at the shop.'}
                 </p>
               ) : (
                 <form onSubmit={handleSubmitRedeemRequest} className="form-grid">

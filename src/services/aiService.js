@@ -59,7 +59,7 @@ export function compressBillImage(file, maxSize = 1600, quality = 0.85) {
 
 function buildCompactCatalog(products = []) {
   const lines = [];
-  products.slice(0, 450).forEach((p) => {
+  products.slice(0, 1200).forEach((p) => {
     const variants = Array.isArray(p.variants)
       ? p.variants.filter((v) => v && v.unit)
       : [];

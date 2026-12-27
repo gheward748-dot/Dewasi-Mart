@@ -189,6 +189,7 @@ export default function AdminDashboard() {
     updateOrderStatusAdmin,
     updateOrderDetailsAdmin,
     recordKhataPaymentsAdmin,
+    recordSupplierPaymentsAdmin,
     awardKarigarPointsAdmin,
     saveKarigarAdmin,
     deleteKarigarAdmin,
@@ -290,7 +291,8 @@ export default function AdminDashboard() {
 
     const totalUdhaar = activeOrders.reduce((sum, o) => {
       if (o.paidAmount === undefined || o.paidAmount === null || o.paidAmount === '') return sum;
-      return sum + Math.max(0, Number(o.total) - Number(o.paidAmount) - Number(o.returnCreditApplied || 0));
+      const raw = Math.max(0, Number(o.total) - Number(o.paidAmount) - Number(o.returnCreditApplied || 0));
+      return sum + (raw < 0.5 ? 0 : Math.round(raw));
     }, 0);
 
     return {
@@ -306,6 +308,41 @@ export default function AdminDashboard() {
       totalStockCostValue,
     };
   }, [products, adminOrders]);
+
+  const reorderRows = useMemo(() => {
+    const rows = [];
+    products.forEach((p) => {
+      const variants = Array.isArray(p.variants)
+        ? p.variants.filter((v) => v && v.unit)
+        : [];
+      if (variants.length > 0) {
+        variants.forEach((v) => {
+          const stk = Number(v.stock) || 0;
+          if (stk <= 10) {
+            rows.push({
+              name: p.name,
+              unit: v.unit,
+              category: p.category,
+              stock: stk,
+              cost: Number(v.purchasePrice || p.purchasePrice || 0),
+            });
+          }
+        });
+      } else {
+        const stk = Number(p.stock) || 0;
+        if (stk <= 10) {
+          rows.push({
+            name: p.name,
+            unit: p.unit,
+            category: p.category,
+            stock: stk,
+            cost: Number(p.purchasePrice || 0),
+          });
+        }
+      }
+    });
+    return rows.sort((a, b) => a.stock - b.stock);
+  }, [products]);
 
   const categoryCounts = useMemo(() => {
     const map = {};
@@ -370,10 +407,11 @@ export default function AdminDashboard() {
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
     return adminOrders.filter((o) => {
-      const balanceDue =
+      const rawDue =
         o.paidAmount !== undefined && o.paidAmount !== null && o.paidAmount !== ''
           ? Math.max(0, Number(o.total) - Number(o.paidAmount) - Number(o.returnCreditApplied || 0))
           : 0;
+      const balanceDue = rawDue < 0.5 ? 0 : Math.round(rawDue);
       const statusMatch =
         orderStatusFilter === 'All' ||
         (orderStatusFilter === 'UDHAAR'
@@ -455,6 +493,57 @@ export default function AdminDashboard() {
       sellingDiscPct: rule ? String(rule.sellingDiscPct || '') : '',
       variants: [],
     });
+  };
+
+  const handleCloneProduct = (product) => {
+    setFormError('');
+    setIsNewProduct(true);
+    const catSubs = subCategoriesList.filter((s) => s.parentCategory === product.category);
+    const fallbackSub =
+      product.category === 'Paints'
+        ? inferPaintSubCategory(product)
+        : catSubs[0]?.name || '';
+    const resolvedSub = product.subCategory || fallbackSub;
+
+    setEditingForm({
+      ...EMPTY_FORM,
+      ...product,
+      id: `dm-${Date.now()}`,
+      sku: `DM-${Math.floor(100 + Math.random() * 900)}`,
+      name: `${product.name} (Copy)`,
+      subCategory: resolvedSub,
+      imageUrl: product.imageUrl || '',
+      listPrice: product.listPrice ? String(product.listPrice) : '',
+      purchaseDiscPct:
+        product.purchaseDiscPct !== undefined && product.purchaseDiscPct !== null
+          ? String(product.purchaseDiscPct)
+          : '',
+      sellingDiscPct:
+        product.sellingDiscPct !== undefined && product.sellingDiscPct !== null
+          ? String(product.sellingDiscPct)
+          : '',
+      price: String(product.price),
+      purchasePrice: product.purchasePrice ? String(product.purchasePrice) : '',
+      gstRate:
+        product.gstRate !== undefined && product.gstRate !== null
+          ? String(product.gstRate)
+          : '',
+      mrp: String(product.mrp),
+      stock: '0',
+      variants: Array.isArray(product.variants)
+        ? product.variants.map((v, idx) => ({
+            id: `var-${Date.now()}-${idx}`,
+            unit: v.unit || '',
+            listPrice: v.listPrice ? String(v.listPrice) : '',
+            purchasePrice: v.purchasePrice ? String(v.purchasePrice) : '',
+            price: v.price ? String(v.price) : '',
+            mrp: v.mrp ? String(v.mrp) : '',
+            stock: '0',
+          }))
+        : [],
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    showToast(`Cloned "${product.name}" — change Name & Stock and click Save!`);
   };
 
   const handleVoiceFillProduct = async ({ audioBlob, textPrompt }) => {
@@ -957,6 +1046,41 @@ export default function AdminDashboard() {
     setCustomStockInputs((prev) => ({ ...prev, [inputKey]: '' }));
   };
 
+  const handleCopyReorderList = async () => {
+    if (reorderRows.length === 0) {
+      showToast('All items have healthy stock (>10 units)!');
+      return;
+    }
+    const lines = [
+      `*DEWASI MART - STOCK REORDER LIST (${new Date().toLocaleDateString('en-IN')})*`,
+      ``,
+      ...reorderRows.map(
+        (r, i) =>
+          `${i + 1}. ${r.name} (${r.unit}) — Left: ${r.stock === 0 ? 'OUT OF STOCK' : r.stock}`
+      ),
+    ];
+    const text = lines.join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`Copied ${reorderRows.length} low/out items — paste in WhatsApp to your supplier!`);
+    } catch {
+      window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  const handleExportReorderCsv = () => {
+    if (reorderRows.length === 0) {
+      showToast('No low/out-of-stock items right now.');
+      return;
+    }
+    downloadCsv(
+      'dewasi-mart-reorder-list.csv',
+      ['Item Name', 'Size / Pack', 'Category', 'Current Stock', 'Last Cost (INR)'],
+      reorderRows.map((r) => [r.name, r.unit, r.category, r.stock, r.cost])
+    );
+    showToast(`Downloaded Reorder CSV (${reorderRows.length} items)`);
+  };
+
   const handleDeleteOrder = (order) => {
     requireOwnerAuth('Delete Bill / Order', () => {
       if (
@@ -1114,12 +1238,12 @@ export default function AdminDashboard() {
 
   const TAB_TITLES = {
     orders: { title: 'Orders & Billing', sub: 'Manage online orders, counter bills, split payments & PDFs' },
-    khata: { title: 'Khata / Debtors Ledger', sub: 'Party-wise credit balances, manual receipts & statements' },
+    khata: { title: 'Khata Book (Debtors & Creditors)', sub: 'Track customer receivables, supplier payables, split payments & party ledgers' },
     products: { title: 'Product Catalog', sub: 'Manage items, plumbing discount rules, pack options & photos' },
-    inventory: { title: 'Inventory & Stock Value', sub: 'Track stock levels per size, alerts & 1-click stock valuation' },
-    cashbook: { title: 'Cash Book, Purchases & Returns', sub: 'Track Cash Drawer, UPI Bank, AI bill scan & returns' },
+    inventory: { title: 'Inventory & Stock Value', sub: 'Track stock levels per size, reorder alerts & 1-click stock valuation' },
+    cashbook: { title: 'Cash Book, Purchases & Returns', sub: 'Track Today Galla, Cash Drawer, UPI Bank, AI bill scan & returns' },
     reports: { title: 'Reports & Balance Sheet', sub: 'GMROI Insights, Trading P&L, Balance Sheet & CA PDF Export' },
-    karigar: { title: 'Karigar Loyalty (Dewasi ID)', sub: 'Approve Dewasi IDs, track profit points & pay bank/UPI requests' },
+    karigar: { title: 'Karigar Loyalty (Dewasi ID)', sub: 'Approve Dewasi IDs, track total earned points, gift targets & payouts' },
   };
 
   const currentMeta = TAB_TITLES[activeTab] || TAB_TITLES.orders;
@@ -1271,7 +1395,7 @@ export default function AdminDashboard() {
               loadAdminOrders();
             }}
           >
-            <span>2. Khata / Debtors</span>
+            <span>2. Khata (Debt &amp; Cred)</span>
             <span className="suite-nav-pill">{formatINR(metrics.totalUdhaar)}</span>
           </button>
 
@@ -1520,6 +1644,25 @@ export default function AdminDashboard() {
               </button>
               <button type="button" className="btn btn-primary btn-sm" onClick={handleOpenNew}>
                 + Add Product
+              </button>
+            </div>
+          )}
+
+          {activeTab === 'inventory' && (
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleExportReorderCsv}
+              >
+                Reorder CSV ({reorderRows.length})
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={handleCopyReorderList}
+              >
+                Copy Reorder List (WhatsApp)
               </button>
             </div>
           )}
@@ -2282,6 +2425,14 @@ export default function AdminDashboard() {
                             </button>
                             <button
                               type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => handleCloneProduct(p)}
+                              title="Clone this product to quickly add another color or size"
+                            >
+                              Copy
+                            </button>
+                            <button
+                              type="button"
                               className="btn btn-danger btn-sm"
                               onClick={() => handleDeleteProduct(p)}
                             >
@@ -2548,9 +2699,10 @@ export default function AdminDashboard() {
                     {filteredOrders.map((o) => {
                       const hasPaidInfo =
                         o.paidAmount !== undefined && o.paidAmount !== null && o.paidAmount !== '';
-                      const balanceDue = hasPaidInfo
+                      const rawDue = hasPaidInfo
                         ? Math.max(0, Number(o.total) - Number(o.paidAmount) - Number(o.returnCreditApplied || 0))
                         : 0;
+                      const balanceDue = rawDue < 0.5 ? 0 : Math.round(rawDue);
                       return (
                         <tr key={o.id}>
                           <td>
@@ -2664,8 +2816,11 @@ export default function AdminDashboard() {
         {activeTab === 'khata' && (
           <KhataTab
             orders={adminOrders}
+            purchases={adminPurchases}
             returns={adminReturns}
             onRecordPayments={recordKhataPaymentsAdmin}
+            onRecordSupplierPayments={recordSupplierPaymentsAdmin}
+            onCreatePurchase={createPurchaseAdmin}
             onOpenBill={(id) => setActiveBillOrderId(id)}
             onOpenQr={(amount, note) => setQrModalData({ amount, note })}
             showToast={showToast}

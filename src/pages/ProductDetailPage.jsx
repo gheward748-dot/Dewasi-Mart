@@ -96,6 +96,22 @@ export default function ProductDetailPage() {
     navigate('checkout');
   };
 
+  const handleShareWhatsApp = () => {
+    const shareUrl = window.location.href;
+    const msg = [
+      `*${currentGroup.baseName}* (${activeOption.label})`,
+      `Price at DEWASI MART (Jojawar): *${formatINR(activeOption.price)}*${
+        activeOption.mrp > activeOption.price ? ` (MRP ${formatINR(activeOption.mrp)})` : ''
+      }`,
+      shareUrl,
+    ].join('\n');
+    window.open(
+      `https://wa.me/?text=${encodeURIComponent(msg)}`,
+      '_blank',
+      'noopener,noreferrer'
+    );
+  };
+
   const hasStockCap = Number(product.stock) > 0;
 
   return (
@@ -134,7 +150,6 @@ export default function ProductDetailPage() {
               Selected Pack: <strong>{activeOption.label}</strong>
             </p>
 
-            {/* Pack / Size Selector Pills */}
             {currentGroup.options.length > 1 && (
               <div style={{ marginTop: '14px' }}>
                 <div style={{ fontSize: '0.82rem', fontWeight: 700, marginBottom: '8px' }}>
@@ -232,6 +247,14 @@ export default function ProductDetailPage() {
                 onClick={handleBuyNow}
               >
                 Buy Now (COD / WhatsApp)
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleShareWhatsApp}
+              >
+                Share on WhatsApp
               </button>
             </div>
 
