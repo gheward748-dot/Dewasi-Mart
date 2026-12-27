@@ -78,7 +78,8 @@ export default function KhataTab({
       const billTotal = Math.max(0, Number(o.total) || 0);
       const billPaid = hasPaidField ? Math.max(0, Number(o.paidAmount) || 0) : 0;
       const billReturnCredit = Math.max(0, Number(o.returnCreditApplied) || 0);
-      const billDue = Math.max(0, billTotal - billPaid - billReturnCredit);
+      const rawDue = Math.max(0, billTotal - billPaid - billReturnCredit);
+      const billDue = rawDue < 0.5 ? 0 : Math.round(rawDue);
 
       acc.totalBilled += billTotal;
       acc.totalPaid += Math.min(billTotal, billPaid);
@@ -147,11 +148,13 @@ export default function KhataTab({
         let running = 0;
         const ledgerEntries = sortedEvents.map((ev) => {
           running = Math.max(0, running + ev.debit - ev.credit);
-          return { ...ev, runningBalance: running };
+          if (running < 0.5) running = 0;
+          return { ...ev, runningBalance: Math.round(running) };
         });
 
         return {
           ...acc,
+          totalDue: Math.round(acc.totalDue),
           bills: acc.bills.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)),
           ledgerEntries,
         };
@@ -194,16 +197,15 @@ export default function KhataTab({
     const cashAmt = Math.max(0, Math.round(Number(payCash) || 0));
     const upiAmt = Math.max(0, Math.round(Number(payUpi) || 0));
     const totalAmt = cashAmt + upiAmt;
+    const dueRounded = Math.round(payModalCustomer.totalDue);
 
     if (totalAmt <= 0) {
       showToast('Enter Cash or UPI amount greater than ₹0.');
       return;
     }
-    if (totalAmt > payModalCustomer.totalDue) {
+    if (totalAmt > dueRounded) {
       showToast(
-        `Total (${formatINR(totalAmt)}) cannot exceed customer's due (${formatINR(
-          payModalCustomer.totalDue
-        )}).`
+        `Total (${formatINR(totalAmt)}) cannot exceed customer's due (${formatINR(dueRounded)}).`
       );
       return;
     }
@@ -249,7 +251,13 @@ export default function KhataTab({
           ? 'UPI / PhonePe / GPay'
           : 'Cash';
 
-      const newPaid = bill.billPaid + appliedTotal;
+      // Settle exact billTotal (avoiding leftover paisa decimals) when paying full displayed due
+      const exactSettleTarget = Math.max(0, bill.billTotal - bill.billReturnCredit);
+      const newPaid =
+        appliedTotal >= bill.billDue
+          ? exactSettleTarget
+          : bill.billPaid + appliedTotal;
+
       const entry = {
         id: `PAY-${Date.now()}-${idx}`,
         amount: appliedTotal,
@@ -281,7 +289,7 @@ export default function KhataTab({
         phone: payModalCustomer.phone,
         paid: totalAmt,
         method: summaryMethod,
-        remainingDue: Math.max(0, payModalCustomer.totalDue - totalAmt),
+        remainingDue: Math.max(0, dueRounded - totalAmt),
       });
       setPayModalCustomer(null);
     } catch (err) {
