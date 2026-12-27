@@ -1,4 +1,9 @@
-const GEMINI_MODEL = 'gemini-2.5-flash';
+const GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+];
 
 function cleanMimeType(mime = 'audio/webm') {
   return String(mime).split(';')[0].trim() || 'audio/webm';
@@ -86,31 +91,44 @@ async function callGemini(apiKey, parts, temperature = 0.1) {
     throw new Error('Gemini API key is not configured. Open "AI Settings" to add your key.');
   }
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(cleanKey)}`;
+  let lastErrorMsg = 'Gemini API request failed.';
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts }],
-      generationConfig: {
-        temperature,
-        responseMimeType: 'application/json',
-      },
-    }),
-  });
+  for (const model of GEMINI_MODELS) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(cleanKey)}`;
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const msg = data?.error?.message || `Gemini API error (${res.status})`;
-    throw new Error(msg);
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts }],
+        generationConfig: {
+          temperature,
+          responseMimeType: 'application/json',
+        },
+      }),
+    });
+
+    const data = await res.json().catch(() => ({}));
+
+    if (res.ok) {
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!text) {
+        throw new Error('AI returned an empty response. Please try again.');
+      }
+      return extractJsonText(text);
+    }
+
+    lastErrorMsg = data?.error?.message || `Gemini API error (${res.status})`;
+    const isModelUnavailable =
+      res.status === 404 ||
+      /no longer available|not found|not supported for generateContent/i.test(lastErrorMsg);
+
+    if (!isModelUnavailable) {
+      throw new Error(lastErrorMsg);
+    }
   }
 
-  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) {
-    throw new Error('AI returned an empty response. Please try again.');
-  }
-  return extractJsonText(text);
+  throw new Error(lastErrorMsg);
 }
 
 export const aiService = {
