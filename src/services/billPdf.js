@@ -1,6 +1,11 @@
 import { jsPDF } from 'jspdf';
 import { STORE_CONTACT_PLACEHOLDERS } from '../data/demoData';
-import { drawQrOnPdf, getOrderQrDetails, STORE_UPI_ID } from './upiQr';
+import {
+  drawQrOnPdf,
+  generateQrDataUrl,
+  getOrderQrDetails,
+  STORE_UPI_ID,
+} from './upiQr';
 
 const ONES = [
   '', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
@@ -430,14 +435,207 @@ export async function shareBillPdf(order, onNotify) {
       'noopener,noreferrer'
     );
     if (onNotify) {
-      onNotify('PDF downloaded & WhatsApp opened! Drag the PDF from Downloads into the chat.');
+      onNotify('PDF downloaded & WhatsApp opened! Drag the PDF from Downloads into the chat (or use Copy Bill Img + Ctrl+V).');
     }
   } else if (onNotify) {
     onNotify('PDF bill downloaded! Enter a valid 10-digit customer phone to open WhatsApp.');
   }
 }
 
-export function downloadLedgerPdf(account) {
+export async function copyBillImageAndOpenWhatsApp(order, onNotify) {
+  const items = order.items || [];
+  const returnCredit = Number(order.returnCreditApplied) || 0;
+  const hasPaidField =
+    order.paidAmount !== undefined && order.paidAmount !== null && order.paidAmount !== '';
+  const balanceDue = hasPaidField
+    ? Math.max(0, Number(order.total) - Number(order.paidAmount) - returnCredit)
+    : null;
+
+  const qrDetails = getOrderQrDetails({
+    ...order,
+    paidAmount: hasPaidField ? Number(order.paidAmount) + returnCredit : order.paidAmount,
+  });
+
+  const qrDataUrl = await generateQrDataUrl(qrDetails.upiUrl, 160);
+  const qrImg = await new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = qrDataUrl;
+  });
+
+  const width = 700;
+  const rowH = 38;
+  const visibleItems = items.slice(0, 14);
+  const extraItemsCount = Math.max(0, items.length - visibleItems.length);
+  const height = 430 + visibleItems.length * rowH + (extraItemsCount > 0 ? 28 : 0);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+
+  // Background
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+
+  // Header bar
+  ctx.fillStyle = '#15803d';
+  ctx.fillRect(0, 0, width, 96);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 28px Arial, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('DEWASI MART', 28, 44);
+
+  ctx.font = '14px Arial, sans-serif';
+  ctx.fillStyle = '#dcfce7';
+  ctx.fillText(`Jojawar, Pali (Raj.) • +91 ${STORE_CONTACT_PLACEHOLDERS.phone}`, 28, 72);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 16px Arial, sans-serif';
+  ctx.fillText(order.id, width - 28, 42);
+  ctx.font = '13px Arial, sans-serif';
+  ctx.fillStyle = '#dcfce7';
+  ctx.fillText(new Date(order.createdAt).toLocaleDateString('en-IN'), width - 28, 66);
+
+  // Customer info box
+  ctx.fillStyle = '#f8faf9';
+  ctx.fillRect(28, 114, width - 56, 62);
+  ctx.strokeStyle = '#e2e8e4';
+  ctx.strokeRect(28, 114, width - 56, 62);
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#1b201d';
+  ctx.font = 'bold 15px Arial, sans-serif';
+  ctx.fillText(`Customer: ${order.customer?.name || 'Customer'}`, 42, 140);
+  ctx.font = '13px Arial, sans-serif';
+  ctx.fillStyle = '#5a655f';
+  ctx.fillText(
+    `Phone: ${order.customer?.phone || '-'}  •  ${order.customer?.village || 'Jojawar'}`,
+    42,
+    162
+  );
+
+  // Table header
+  let y = 194;
+  ctx.fillStyle = '#f1f5f2';
+  ctx.fillRect(28, y, width - 56, 34);
+  ctx.fillStyle = '#1b201d';
+  ctx.font = 'bold 13px Arial, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('Item Description', 40, y + 22);
+  ctx.textAlign = 'right';
+  ctx.fillText('Qty', 450, y + 22);
+  ctx.fillText('Rate', 545, y + 22);
+  ctx.fillText('Amount', width - 40, y + 22);
+  y += 34;
+
+  visibleItems.forEach((item) => {
+    ctx.strokeStyle = '#e2e8e4';
+    ctx.beginPath();
+    ctx.moveTo(28, y + rowH);
+    ctx.lineTo(width - 28, y + rowH);
+    ctx.stroke();
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#1b201d';
+    ctx.font = 'bold 13px Arial, sans-serif';
+    const label = `${item.name}${item.unit ? ` (${item.unit})` : ''}`.slice(0, 44);
+    ctx.fillText(label, 40, y + 24);
+
+    ctx.textAlign = 'right';
+    ctx.font = '13px Arial, sans-serif';
+    ctx.fillText(String(item.quantity), 450, y + 24);
+    ctx.fillText(formatPdfRs(item.price), 545, y + 24);
+    ctx.font = 'bold 13px Arial, sans-serif';
+    ctx.fillText(formatPdfRs(item.price * item.quantity), width - 40, y + 24);
+    y += rowH;
+  });
+
+  if (extraItemsCount > 0) {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#5a655f';
+    ctx.font = 'italic 13px Arial, sans-serif';
+    ctx.fillText(`...and ${extraItemsCount} more item(s) (see PDF for full list)`, 40, y + 20);
+    y += 28;
+  }
+
+  // Bottom QR + Totals
+  const botY = y + 20;
+  ctx.drawImage(qrImg, 32, botY, 132, 132);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#15803d';
+  ctx.font = 'bold 13px Arial, sans-serif';
+  ctx.fillText('SCAN & PAY VIA UPI', 176, botY + 30);
+  ctx.fillStyle = '#1b201d';
+  ctx.font = 'bold 14px Arial, sans-serif';
+  ctx.fillText(qrDetails.label, 176, botY + 54);
+  ctx.fillStyle = '#5a655f';
+  ctx.font = '12px Arial, sans-serif';
+  ctx.fillText(`UPI: ${qrDetails.upiId}`, 176, botY + 78);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#1b201d';
+  ctx.font = 'bold 18px Arial, sans-serif';
+  ctx.fillText(`Total: ${formatPdfRs(order.total)}`, width - 32, botY + 34);
+
+  if (hasPaidField) {
+    ctx.font = '14px Arial, sans-serif';
+    ctx.fillStyle = '#5a655f';
+    ctx.fillText(`Paid: ${formatPdfRs(order.paidAmount)}`, width - 32, botY + 62);
+    ctx.font = 'bold 18px Arial, sans-serif';
+    ctx.fillStyle = balanceDue > 0 ? '#b91c1c' : '#15803d';
+    ctx.fillText(`Balance Due: ${formatPdfRs(balanceDue)}`, width - 32, botY + 92);
+  }
+
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+  if (!blob) return;
+
+  let copied = false;
+  if (navigator.clipboard && window.ClipboardItem) {
+    try {
+      await navigator.clipboard.write([new window.ClipboardItem({ 'image/png': blob })]);
+      copied = true;
+    } catch {
+      copied = false;
+    }
+  }
+
+  if (!copied) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Dewasi-Mart-Bill-${order.id}.png`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const cleanPhone = String(order.customer?.phone || '').replace(/\D/g, '');
+  const waPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
+  const caption = `Namaste ${order.customer?.name || ''}, bill ${order.id} from DEWASI MART (Total: ${formatPdfRs(order.total)}${
+    balanceDue !== null && balanceDue > 0 ? `, Balance Due: ${formatPdfRs(balanceDue)}` : ''
+  }).`;
+
+  if (waPhone.length >= 10) {
+    window.open(
+      `https://wa.me/${waPhone}?text=${encodeURIComponent(caption)}`,
+      '_blank',
+      'noopener,noreferrer'
+    );
+  }
+
+  if (onNotify) {
+    onNotify(
+      copied
+        ? 'Bill Image COPIED! In WhatsApp chat, press Ctrl+V and hit Enter!'
+        : 'Bill Image downloaded! Attach it in WhatsApp.'
+    );
+  }
+}
+
+export function buildLedgerPdfDoc(account) {
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();
   const margin = 36;
@@ -559,6 +757,50 @@ export function downloadLedgerPdf(account) {
     y += rowH;
   });
 
+  return doc;
+}
+
+export function downloadLedgerPdf(account) {
+  const doc = buildLedgerPdfDoc(account);
   const safeName = (account.name || 'Customer').replace(/[^a-zA-Z0-9]/g, '_');
   doc.save(`Dewasi-Mart-Ledger-${safeName}.pdf`);
+}
+
+export async function shareLedgerPdf(account, reminderText, onNotify) {
+  const doc = buildLedgerPdfDoc(account);
+  const safeName = (account.name || 'Customer').replace(/[^a-zA-Z0-9]/g, '_');
+  const fileName = `Dewasi-Mart-Ledger-${safeName}.pdf`;
+  const pdfBlob = doc.output('blob');
+  const pdfFile = new File([pdfBlob], fileName, { type: 'application/pdf' });
+
+  if (navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
+    try {
+      await navigator.share({
+        title: `DEWASI MART Statement - ${account.name}`,
+        text: reminderText,
+        files: [pdfFile],
+      });
+      if (onNotify) onNotify('Ledger PDF shared!');
+      return;
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+    }
+  }
+
+  doc.save(fileName);
+  const cleanPhone = String(account.phone || '').replace(/\D/g, '');
+  const waPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
+
+  if (waPhone.length >= 10) {
+    window.open(
+      `https://wa.me/${waPhone}?text=${encodeURIComponent(reminderText)}`,
+      '_blank',
+      'noopener,noreferrer'
+    );
+    if (onNotify) {
+      onNotify('Ledger PDF downloaded & WhatsApp opened! Drag the PDF from Downloads into the chat.');
+    }
+  } else if (onNotify) {
+    onNotify('Ledger PDF downloaded!');
+  }
 }
