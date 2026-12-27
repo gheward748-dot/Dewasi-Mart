@@ -7,6 +7,7 @@ import {
 } from '../data/demoData';
 import { formatINR, useStore } from '../context/StoreContext';
 import { downloadBillPdf, shareBillPdf } from '../services/billPdf';
+import { aiService } from '../services/aiService';
 import BillModal from '../components/BillModal';
 import CounterBillModal from '../components/CounterBillModal';
 import KhataTab from '../components/KhataTab';
@@ -21,6 +22,8 @@ import PlumbingPricingModal, {
   calcPriceFromList,
   getRuleKey,
 } from '../components/PlumbingPricingModal';
+import AiSettingsModal from '../components/AiSettingsModal';
+import VoiceInputButton from '../components/VoiceInputButton';
 
 const EMPTY_FORM = {
   id: '',
@@ -164,6 +167,7 @@ export default function AdminDashboard() {
     karigarRedeemRequests,
     loyaltySettings,
     accountingSettings,
+    aiSettings,
     adminUser,
     authLoading,
     ownerPasswordSet,
@@ -172,6 +176,8 @@ export default function AdminDashboard() {
     setupOrVerifyOwnerPassword,
     lockOwnerAccess,
     saveAccountingSettingsAdmin,
+    saveAiSettingsAdmin,
+    quickCreateProductsAdmin,
     saveStorefrontMediaAdmin,
     createPlumbingSubCategoriesAdmin,
     savePricingRulesAdmin,
@@ -228,6 +234,8 @@ export default function AdminDashboard() {
   const [showPaintCalc, setShowPaintCalc] = useState(false);
   const [showPlumbingPricing, setShowPlumbingPricing] = useState(false);
   const [showCatMedia, setShowCatMedia] = useState(false);
+  const [showAiSettings, setShowAiSettings] = useState(false);
+  const [voiceProductBusy, setVoiceProductBusy] = useState(false);
 
   const [pendingLockedAction, setPendingLockedAction] = useState(null);
 
@@ -447,6 +455,81 @@ export default function AdminDashboard() {
       sellingDiscPct: rule ? String(rule.sellingDiscPct || '') : '',
       variants: [],
     });
+  };
+
+  const handleVoiceFillProduct = async ({ audioBlob, textPrompt }) => {
+    if (!aiSettings?.geminiApiKey) {
+      showToast('Add your Gemini API Key in AI Settings first.');
+      setShowAiSettings(true);
+      return;
+    }
+    setVoiceProductBusy(true);
+    setFormError('');
+    try {
+      const res = await aiService.parseVoiceNewProduct({
+        apiKey: aiSettings.geminiApiKey,
+        audioBlob,
+        textPrompt,
+        categoriesList,
+        subCategoriesList,
+      });
+
+      if (!editingForm) {
+        setIsNewProduct(true);
+      }
+
+      setEditingForm((prev) => {
+        const defaultCat = categoriesList[0]?.name || CATEGORIES[0].name;
+        const base = prev || {
+          ...EMPTY_FORM,
+          id: `dm-${Date.now()}`,
+          sku: `DM-${Math.floor(100 + Math.random() * 900)}`,
+          category: defaultCat,
+          subCategory: '',
+          variants: [],
+        };
+        const matchedCat =
+          categoriesList.find(
+            (c) => c.name.toLowerCase() === String(res.category || '').toLowerCase()
+          )?.name || base.category;
+        const catSubs = subCategoriesList.filter((s) => s.parentCategory === matchedCat);
+        const matchedSub =
+          catSubs.find(
+            (s) => s.name.toLowerCase() === String(res.subCategory || '').toLowerCase()
+          )?.name ||
+          (catSubs[0]?.name || '');
+
+        return {
+          ...base,
+          name: res.name || base.name,
+          category: matchedCat,
+          subCategory: matchedSub,
+          unit: res.unit || base.unit,
+          purchasePrice:
+            Number(res.purchasePrice) > 0 ? String(res.purchasePrice) : base.purchasePrice,
+          price: Number(res.price) > 0 ? String(res.price) : base.price,
+          mrp: Number(res.mrp) > 0 ? String(res.mrp) : base.mrp,
+          stock:
+            res.stock !== undefined && res.stock !== null && Number(res.stock) >= 0
+              ? String(res.stock)
+              : base.stock,
+          gstRate:
+            res.gstRate !== null && res.gstRate !== undefined
+              ? String(res.gstRate)
+              : base.gstRate,
+          description: res.description || base.description,
+        };
+      });
+
+      showToast(
+        `AI filled product${res.transcript ? ` from: "${res.transcript}"` : '!'}`
+      );
+    } catch (err) {
+      setFormError(err.message || 'Could not understand product details.');
+      showToast(err.message || 'Voice product fill failed.');
+    } finally {
+      setVoiceProductBusy(false);
+    }
   };
 
   const handleOpenEdit = (product) => {
@@ -1034,12 +1117,14 @@ export default function AdminDashboard() {
     khata: { title: 'Khata / Debtors Ledger', sub: 'Party-wise credit balances, manual receipts & statements' },
     products: { title: 'Product Catalog', sub: 'Manage items, plumbing discount rules, pack options & photos' },
     inventory: { title: 'Inventory & Stock Value', sub: 'Track stock levels per size, alerts & 1-click stock valuation' },
-    cashbook: { title: 'Cash Book, Purchases & Returns', sub: 'Track Cash Drawer, UPI Bank, supplier purchases & returns' },
+    cashbook: { title: 'Cash Book, Purchases & Returns', sub: 'Track Cash Drawer, UPI Bank, AI bill scan & returns' },
     reports: { title: 'Reports & Balance Sheet', sub: 'GMROI Insights, Trading P&L, Balance Sheet & CA PDF Export' },
     karigar: { title: 'Karigar Loyalty (Dewasi ID)', sub: 'Approve Dewasi IDs, track profit points & pay bank/UPI requests' },
   };
 
-  const currentMeta = TAB_TITLES[activeTab] || TAB_TITLES.orders;return (
+  const currentMeta = TAB_TITLES[activeTab] || TAB_TITLES.orders;
+
+  return (
     <div className="suite-layout">
       <style>{`
         .suite-layout {
@@ -1289,6 +1374,24 @@ export default function AdminDashboard() {
           >
             <span>11. Plumbing Discounts</span>
           </button>
+
+          <button
+            type="button"
+            className="suite-nav-btn"
+            onClick={() => setShowAiSettings(true)}
+          >
+            <span>12. AI Assistant &amp; Key</span>
+            <span
+              className="suite-nav-pill"
+              style={
+                aiSettings?.geminiApiKey
+                  ? { background: '#15803d', color: '#ffffff' }
+                  : { background: '#b45309', color: '#ffffff' }
+              }
+            >
+              {aiSettings?.geminiApiKey ? 'ON' : 'Setup'}
+            </span>
+          </button>
         </nav>
 
         <div
@@ -1395,7 +1498,14 @@ export default function AdminDashboard() {
           </div>
 
           {activeTab === 'products' && (
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <VoiceInputButton
+                label="Speak New Product (AI)"
+                busy={voiceProductBusy}
+                onAudioCaptured={(audioBlob) => handleVoiceFillProduct({ audioBlob })}
+                onTextSubmit={(textPrompt) => handleVoiceFillProduct({ textPrompt })}
+                onError={(msg) => showToast(msg)}
+              />
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowPlumbingPricing(true)}>
                 Plumbing Discounts
               </button>
@@ -1431,9 +1541,28 @@ export default function AdminDashboard() {
 
         {editingForm && activeTab === 'products' && (
           <div className="card-box" style={{ marginBottom: '22px', borderColor: 'var(--green)' }}>
-            <h2 style={{ fontSize: '1.1rem', marginBottom: '14px' }}>
-              {isNewProduct ? 'Add New Product' : 'Edit Product'}
-            </h2>
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '10px',
+                marginBottom: '14px',
+              }}
+            >
+              <h2 style={{ fontSize: '1.1rem' }}>
+                {isNewProduct ? 'Add New Product' : 'Edit Product'}
+              </h2>
+              <VoiceInputButton
+                label="Fill with Voice (AI)"
+                busy={voiceProductBusy}
+                onAudioCaptured={(audioBlob) => handleVoiceFillProduct({ audioBlob })}
+                onTextSubmit={(textPrompt) => handleVoiceFillProduct({ textPrompt })}
+                onError={(msg) => setFormError(msg)}
+              />
+            </div>
+
             {formError && (
               <div className="alert alert-error" style={{ marginBottom: '12px' }}>
                 {formError}
@@ -1569,7 +1698,6 @@ export default function AdminDashboard() {
                   />
                 </div>
 
-                {/* Company List Price & Auto-Discount Box */}
                 <div
                   className="form-field full"
                   style={{
@@ -1646,7 +1774,6 @@ export default function AdminDashboard() {
                   </div>
                 </div>
 
-                {/* Multi-Size / Pack Options Editor */}
                 <div
                   className="form-field full"
                   style={{
@@ -2268,7 +2395,6 @@ export default function AdminDashboard() {
                           </td>
                         </tr>
 
-                        {/* Sub-Size Stock Rows */}
                         {sm.hasVariants &&
                           sm.variants.map((v) => {
                             const vQty = Math.max(0, Number(v.stock) || 0);
@@ -2549,10 +2675,14 @@ export default function AdminDashboard() {
         {activeTab === 'cashbook' && (
           <CashBookTab
             products={products}
+            categoriesList={categoriesList}
             orders={adminOrders}
             purchases={adminPurchases}
             returns={adminReturns}
             expenses={adminExpenses}
+            aiSettings={aiSettings}
+            onOpenAiSettings={() => setShowAiSettings(true)}
+            onQuickCreateProducts={quickCreateProductsAdmin}
             onSaveExpense={saveExpenseAdmin}
             onDeleteExpense={deleteExpenseAdmin}
             onCreatePurchase={createPurchaseAdmin}
@@ -2622,6 +2752,8 @@ export default function AdminDashboard() {
           products={products}
           orders={adminOrders}
           karigars={karigars}
+          aiSettings={aiSettings}
+          onOpenAiSettings={() => setShowAiSettings(true)}
           onQuickAddKarigar={saveKarigarAdmin}
           onClose={() => setShowCounterBill(false)}
           onCreateBill={handleCreateCounterBill}
@@ -2675,6 +2807,15 @@ export default function AdminDashboard() {
           products={products}
           onSave={saveStorefrontMediaAdmin}
           onClose={() => setShowCatMedia(false)}
+          showToast={showToast}
+        />
+      )}
+
+      {showAiSettings && (
+        <AiSettingsModal
+          aiSettings={aiSettings}
+          onSave={saveAiSettingsAdmin}
+          onClose={() => setShowAiSettings(false)}
           showToast={showToast}
         />
       )}

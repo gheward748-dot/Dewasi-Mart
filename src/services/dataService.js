@@ -809,6 +809,21 @@ export const dataService = {
     return fields;
   },
 
+  async getAiSettings() {
+    try {
+      const snap = await getDoc(doc(db, 'settings', 'ai'));
+      return snap.exists() ? snap.data() : { geminiApiKey: '' };
+    } catch {
+      return { geminiApiKey: '' };
+    }
+  },
+
+  async saveAiSettings(fields) {
+    const payload = { ...fields, updatedAt: new Date().toISOString() };
+    await setDoc(doc(db, 'settings', 'ai'), payload, { merge: true });
+    return payload;
+  },
+
   async getStorefrontMedia() {
     try {
       const snap = await getDoc(doc(db, 'settings', 'storefront'));

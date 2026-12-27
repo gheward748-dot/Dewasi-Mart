@@ -1,13 +1,19 @@
 import React, { useMemo, useState } from 'react';
 import { formatINR } from '../context/StoreContext';
+import { aiService } from '../services/aiService';
 import SalesReturnModal from './SalesReturnModal';
+import VoiceInputButton from './VoiceInputButton';
 
 export default function CashBookTab({
   products,
+  categoriesList = [],
   orders,
   purchases,
   returns,
   expenses,
+  aiSettings = {},
+  onOpenAiSettings,
+  onQuickCreateProducts,
   onSaveExpense,
   onDeleteExpense,
   onCreatePurchase,
@@ -41,6 +47,9 @@ export default function CashBookTab({
   const [purAddStock, setPurAddStock] = useState(true);
   const [purNote, setPurNote] = useState('');
   const [savingPur, setSavingPur] = useState(false);
+  const [scanningBill, setScanningBill] = useState(false);
+  const [voicePurBusy, setVoicePurBusy] = useState(false);
+  const [scannedBillTotal, setScannedBillTotal] = useState(0);
 
   const isBankMode = (str = '') => {
     const s = String(str).toLowerCase();
@@ -354,11 +363,12 @@ export default function CashBookTab({
         (i) => i.productId === entry.id && (i.variantId || null) === normVarId
       );
       if (idx !== -1) {
-        return prev.map((i, k) => (k === idx ? { ...i, quantity: i.quantity + 1 } : i));
+        return prev.map((i, k) => (k === idx ? { ...i, quantity: Number(i.quantity) + 1 } : i));
       }
       return [
         ...prev,
         {
+          _rowId: `pur-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
           productId: entry.id,
           variantId: normVarId,
           name: entry.name,
@@ -369,6 +379,194 @@ export default function CashBookTab({
       ];
     });
     setPurSearch('');
+  };
+
+  const handleScanSupplierBill = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    if (!aiSettings?.geminiApiKey) {
+      showToast('Add your Gemini API Key in AI Settings first.');
+      onOpenAiSettings?.();
+      return;
+    }
+
+    setSubTab('purchases');
+    setShowPurForm(true);
+    setScanningBill(true);
+    try {
+      const parsed = await aiService.parseSupplierInvoice({
+        apiKey: aiSettings.geminiApiKey,
+        file,
+        products,
+        categoriesList,
+      });
+
+      if (parsed.supplierName) setSupplierName(parsed.supplierName);
+      if (parsed.invoiceNo) setSupplierInvoice(parsed.invoiceNo);
+      if (Number(parsed.totalBillAmount) > 0) {
+        setScannedBillTotal(Number(parsed.totalBillAmount));
+      } else {
+        setScannedBillTotal(0);
+      }
+
+      const mapped = (parsed.items || []).map((it, idx) => {
+        let prod = it.productId ? products.find((p) => p.id === it.productId) : null;
+        if (!prod && it.billItemName) {
+          const bq = it.billItemName.toLowerCase().trim();
+          prod = products.find((p) => p.name.toLowerCase() === bq) || null;
+        }
+
+        const variants =
+          prod && Array.isArray(prod.variants)
+            ? prod.variants.filter((v) => v && v.unit)
+            : [];
+        let chosenVar = it.variantId ? variants.find((v) => v.id === it.variantId) : null;
+        if (!chosenVar && variants.length > 0 && it.unit) {
+          const uq = it.unit.toLowerCase().replace(/\s+/g, '');
+          chosenVar =
+            variants.find((v) => v.unit.toLowerCase().replace(/\s+/g, '').includes(uq)) ||
+            variants[0];
+        }
+
+        const costNum = Math.round(Number(it.costPrice) || 0);
+        const suggestedSell = costNum > 0 ? Math.round(costNum * 1.15) : '';
+        const matchedCat =
+          categoriesList.find(
+            (c) => c.name.toLowerCase() === String(it.suggestedCategory || '').toLowerCase()
+          )?.name ||
+          categoriesList[0]?.name ||
+          'Paints';
+
+        return {
+          _rowId: `scan-${Date.now()}-${idx}`,
+          productId: prod ? prod.id : '__NEW__',
+          variantId: chosenVar ? chosenVar.id : null,
+          name: prod ? prod.name : it.billItemName || 'New Item',
+          billRawName: it.billItemName || '',
+          unit: chosenVar ? chosenVar.unit : prod ? prod.unit : it.unit || '1 Piece',
+          costPrice: costNum,
+          quantity: Math.max(1, Math.round(Number(it.quantity) || 1)),
+          newCategory: matchedCat,
+          newSellPrice: suggestedSell,
+          newMrp: Math.max(Number(it.suggestedMrp) || 0, Number(suggestedSell) || 0),
+        };
+      });
+
+      if (mapped.length === 0) {
+        showToast('Could not read line items from this bill. Try a clearer photo.');
+      } else {
+        setPurItems(mapped);
+        showToast(`AI extracted ${mapped.length} item(s) from supplier bill!`);
+      }
+    } catch (err) {
+      showToast(err.message || 'Could not scan supplier bill.');
+    } finally {
+      setScanningBill(false);
+    }
+  };
+
+  const handleVoicePurchase = async ({ audioBlob, textPrompt }) => {
+    if (!aiSettings?.geminiApiKey) {
+      showToast('Add your Gemini API Key in AI Settings first.');
+      onOpenAiSettings?.();
+      return;
+    }
+    setVoicePurBusy(true);
+    try {
+      const parsed = await aiService.parseVoiceItems({
+        apiKey: aiSettings.geminiApiKey,
+        audioBlob,
+        textPrompt,
+        products,
+        mode: 'purchase',
+      });
+      const extracted = Array.isArray(parsed?.items) ? parsed.items : [];
+      if (extracted.length === 0) {
+        showToast('No items recognized. Try speaking item name and quantity clearly.');
+        return;
+      }
+
+      setPurItems((prev) => {
+        const next = [...prev];
+        extracted.forEach((ex, idx) => {
+          const qty = Math.max(1, Number(ex.quantity) || 1);
+          let prod = ex.productId ? products.find((p) => p.id === ex.productId) : null;
+          if (!prod && ex.spokenName) {
+            const sq = ex.spokenName.toLowerCase();
+            prod = products.find((p) => p.name.toLowerCase().includes(sq)) || null;
+          }
+
+          const variants =
+            prod && Array.isArray(prod.variants)
+              ? prod.variants.filter((v) => v && v.unit)
+              : [];
+          let chosenVar = ex.variantId ? variants.find((v) => v.id === ex.variantId) : null;
+          if (!chosenVar && variants.length > 0 && ex.unit) {
+            const uq = ex.unit.toLowerCase().replace(/\s+/g, '');
+            chosenVar =
+              variants.find((v) => v.unit.toLowerCase().replace(/\s+/g, '').includes(uq)) ||
+              variants[0];
+          }
+          const normVarId = chosenVar ? chosenVar.id : null;
+
+          if (prod) {
+            const existingIdx = next.findIndex(
+              (r) => r.productId === prod.id && (r.variantId || null) === normVarId
+            );
+            if (existingIdx !== -1) {
+              next[existingIdx] = {
+                ...next[existingIdx],
+                quantity: Number(next[existingIdx].quantity) + qty,
+              };
+            } else {
+              next.push({
+                _rowId: `vpur-${Date.now()}-${idx}`,
+                productId: prod.id,
+                variantId: normVarId,
+                name: prod.name,
+                unit: chosenVar ? chosenVar.unit : prod.unit,
+                costPrice:
+                  Number(ex.rate) > 0
+                    ? Number(ex.rate)
+                    : Number(
+                        chosenVar?.purchasePrice ||
+                          prod.purchasePrice ||
+                          Math.round(prod.price * 0.8)
+                      ),
+                quantity: qty,
+              });
+            }
+          } else {
+            const costGuess = Number(ex.rate) > 0 ? Number(ex.rate) : 0;
+            next.push({
+              _rowId: `vpur-new-${Date.now()}-${idx}`,
+              productId: '__NEW__',
+              variantId: null,
+              name: ex.spokenName || 'New Item',
+              unit: ex.unit || '1 Piece',
+              costPrice: costGuess,
+              quantity: qty,
+              newCategory: categoriesList[0]?.name || 'Paints',
+              newSellPrice: costGuess > 0 ? Math.round(costGuess * 1.15) : '',
+              newMrp: costGuess > 0 ? Math.round(costGuess * 1.25) : '',
+            });
+          }
+        });
+        return next;
+      });
+
+      showToast(
+        `Added ${extracted.length} purchase item(s)${
+          parsed?.transcript ? `: "${parsed.transcript}"` : ''
+        }`
+      );
+    } catch (err) {
+      showToast(err.message || 'Voice purchase failed.');
+    } finally {
+      setVoicePurBusy(false);
+    }
   };
 
   const purTotal = useMemo(
@@ -390,15 +588,53 @@ export default function CashBookTab({
       showToast('Add at least one item with valid purchase cost.');
       return;
     }
+
+    const newRows = purItems.filter((i) => i.productId === '__NEW__');
+    if (newRows.some((r) => !r.name?.trim() || Number(r.newSellPrice) <= 0)) {
+      showToast(
+        'Set a Selling Price (₹) for new items, or map them to an existing catalog product.'
+      );
+      return;
+    }
+
     const paidNum = purPaid === '' ? purTotal : Math.max(0, Number(purPaid) || 0);
     setSavingPur(true);
     try {
+      const createdIdMap = {};
+      if (newRows.length > 0 && onQuickCreateProducts) {
+        const productsToCreate = newRows.map((r, idx) => {
+          const newId = `dm-bill-${Date.now()}-${idx}`;
+          createdIdMap[r._rowId] = newId;
+          const sellNum = Math.max(1, Number(r.newSellPrice));
+          const costNum = Math.max(0, Number(r.costPrice) || 0);
+          return {
+            id: newId,
+            sku: `DM-${Math.floor(100 + Math.random() * 900)}`,
+            name: r.name.trim(),
+            category: r.newCategory || categoriesList[0]?.name || 'Paints',
+            subCategory: '',
+            unit: r.unit || '1 Piece',
+            purchasePrice: costNum,
+            price: sellNum,
+            mrp: Math.max(sellNum, Number(r.newMrp) || sellNum),
+            stock: 0,
+            badge: '',
+            imageUrl: '',
+            featured: false,
+            bestseller: false,
+            description: `Added from supplier bill (${supplierName.trim()}).`,
+            specs: {},
+          };
+        });
+        await onQuickCreateProducts(productsToCreate);
+      }
+
       await onCreatePurchase(
         {
           supplierName: supplierName.trim(),
           invoiceNo: supplierInvoice.trim(),
           items: purItems.map((i) => ({
-            productId: i.productId,
+            productId: i.productId === '__NEW__' ? createdIdMap[i._rowId] : i.productId,
             ...(i.variantId ? { variantId: i.variantId } : {}),
             name: i.name,
             unit: i.unit,
@@ -417,6 +653,7 @@ export default function CashBookTab({
       setPurItems([]);
       setPurPaid('');
       setPurNote('');
+      setScannedBillTotal(0);
       setShowPurForm(false);
     } finally {
       setSavingPur(false);
@@ -499,13 +736,32 @@ export default function CashBookTab({
             </button>
           )}
           {subTab === 'purchases' && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => setShowPurForm(!showPurForm)}
-            >
-              {showPurForm ? 'Close Form' : '+ New Supplier Purchase'}
-            </button>
+            <>
+              <label
+                className="btn btn-secondary btn-sm"
+                style={{
+                  borderColor: 'var(--green)',
+                  color: 'var(--green-dark)',
+                  cursor: scanningBill ? 'wait' : 'pointer',
+                }}
+              >
+                {scanningBill ? 'AI Reading Bill...' : 'Scan Supplier Bill (AI)'}
+                <input
+                  type="file"
+                  accept="image/*,application/pdf"
+                  onChange={handleScanSupplierBill}
+                  disabled={scanningBill}
+                  style={{ display: 'none' }}
+                />
+              </label>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => setShowPurForm(!showPurForm)}
+              >
+                {showPurForm ? 'Close Form' : '+ New Supplier Purchase'}
+              </button>
+            </>
           )}
           {subTab === 'returns' && (
             <button
@@ -747,9 +1003,60 @@ export default function CashBookTab({
               className="card-box"
               style={{ marginBottom: '16px', borderColor: 'var(--green)' }}
             >
-              <h3 style={{ fontSize: '1.05rem', marginBottom: '12px' }}>
-                Record Supplier Purchase (Adds Stock &amp; Purchase Rate)
-              </h3>
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '10px',
+                  marginBottom: '12px',
+                }}
+              >
+                <h3 style={{ fontSize: '1.05rem' }}>
+                  Record Supplier Purchase (Adds Stock &amp; Purchase Rate)
+                </h3>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <VoiceInputButton
+                    label="Speak Stock In (AI)"
+                    busy={voicePurBusy}
+                    onAudioCaptured={(audioBlob) => handleVoicePurchase({ audioBlob })}
+                    onTextSubmit={(textPrompt) => handleVoicePurchase({ textPrompt })}
+                    onError={(msg) => showToast(msg)}
+                  />
+                  <label
+                    className="btn btn-secondary btn-sm"
+                    style={{
+                      borderColor: 'var(--green)',
+                      color: 'var(--green-dark)',
+                      cursor: scanningBill ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {scanningBill ? 'AI Reading Bill...' : 'Upload Bill Photo/PDF'}
+                    <input
+                      type="file"
+                      accept="image/*,application/pdf"
+                      onChange={handleScanSupplierBill}
+                      disabled={scanningBill}
+                      style={{ display: 'none' }}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {scanningBill && (
+                <div className="alert alert-info" style={{ marginBottom: '12px' }}>
+                  Reading supplier bill with AI... extracting supplier name, items, quantities, and rates.
+                </div>
+              )}
+
+              {scannedBillTotal > 0 && (
+                <div className="alert alert-success" style={{ marginBottom: '12px', fontSize: '0.84rem' }}>
+                  Scanned Supplier Bill Total: <strong>{formatINR(scannedBillTotal)}</strong> | Extracted Items Sum:{' '}
+                  <strong>{formatINR(purTotal)}</strong> (Review items below before saving)
+                </div>
+              )}
+
               <div className="form-grid" style={{ marginBottom: '12px' }}>
                 <div className="form-field">
                   <label>Supplier / Distributor Name *</label>
@@ -795,10 +1102,10 @@ export default function CashBookTab({
 
               {purItems.length > 0 && (
                 <div className="table-wrap" style={{ marginBottom: '12px' }}>
-                  <table className="data-table" style={{ minWidth: '500px' }}>
+                  <table className="data-table" style={{ minWidth: '580px' }}>
                     <thead>
                       <tr>
-                        <th>Item &amp; Size</th>
+                        <th>Item &amp; Catalog Match</th>
                         <th>Purchase Rate (₹)</th>
                         <th>Qty Bought</th>
                         <th>Amount</th>
@@ -807,12 +1114,138 @@ export default function CashBookTab({
                     </thead>
                     <tbody>
                       {purItems.map((item, idx) => (
-                        <tr key={`${item.productId}__${item.variantId || 'base'}`}>
+                        <tr key={item._rowId || `${item.productId}__${item.variantId || idx}`}>
                           <td>
-                            <strong>{item.name}</strong>
-                            <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
-                              {item.unit}
-                            </div>
+                            <select
+                              className="select-control"
+                              style={{
+                                padding: '4px 6px',
+                                fontSize: '0.78rem',
+                                maxWidth: '210px',
+                                marginBottom: '4px',
+                                borderColor: item.productId === '__NEW__' ? 'var(--amber)' : undefined,
+                              }}
+                              value={item.productId}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val === '__NEW__') {
+                                  setPurItems((prev) =>
+                                    prev.map((x, k) =>
+                                      k === idx
+                                        ? {
+                                            ...x,
+                                            productId: '__NEW__',
+                                            variantId: null,
+                                            newCategory: x.newCategory || categoriesList[0]?.name || 'Paints',
+                                            newSellPrice:
+                                              x.newSellPrice ||
+                                              (Number(x.costPrice) > 0
+                                                ? Math.round(Number(x.costPrice) * 1.15)
+                                                : ''),
+                                          }
+                                        : x
+                                    )
+                                  );
+                                } else {
+                                  const picked = products.find((p) => p.id === val);
+                                  if (!picked) return;
+                                  setPurItems((prev) =>
+                                    prev.map((x, k) =>
+                                      k === idx
+                                        ? {
+                                            ...x,
+                                            productId: picked.id,
+                                            variantId: null,
+                                            name: picked.name,
+                                            unit: picked.unit,
+                                          }
+                                        : x
+                                    )
+                                  );
+                                }
+                              }}
+                            >
+                              <option value="__NEW__">+ Create as New Catalog Item</option>
+                              {products.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.name} ({p.unit})
+                                </option>
+                              ))}
+                            </select>
+
+                            {item.productId === '__NEW__' ? (
+                              <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '2px' }}>
+                                <input
+                                  className="input-control"
+                                  style={{ padding: '4px 6px', fontSize: '0.78rem', flex: '1 1 130px' }}
+                                  placeholder="New Product Name *"
+                                  value={item.name}
+                                  onChange={(e) =>
+                                    setPurItems((prev) =>
+                                      prev.map((x, k) =>
+                                        k === idx ? { ...x, name: e.target.value } : x
+                                      )
+                                    )
+                                  }
+                                />
+                                <input
+                                  className="input-control"
+                                  style={{ padding: '4px 6px', fontSize: '0.78rem', width: '74px' }}
+                                  placeholder="Size"
+                                  value={item.unit}
+                                  onChange={(e) =>
+                                    setPurItems((prev) =>
+                                      prev.map((x, k) =>
+                                        k === idx ? { ...x, unit: e.target.value } : x
+                                      )
+                                    )
+                                  }
+                                />
+                                <select
+                                  className="select-control"
+                                  style={{ padding: '4px 6px', fontSize: '0.76rem', maxWidth: '120px' }}
+                                  value={item.newCategory || categoriesList[0]?.name || 'Paints'}
+                                  onChange={(e) =>
+                                    setPurItems((prev) =>
+                                      prev.map((x, k) =>
+                                        k === idx ? { ...x, newCategory: e.target.value } : x
+                                      )
+                                    )
+                                  }
+                                >
+                                  {categoriesList.map((c) => (
+                                    <option key={c.id} value={c.name}>
+                                      {c.name}
+                                    </option>
+                                  ))}
+                                </select>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  placeholder="Sell ₹ *"
+                                  className="input-control"
+                                  style={{
+                                    width: '78px',
+                                    padding: '4px 6px',
+                                    fontSize: '0.78rem',
+                                    borderColor: 'var(--green)',
+                                  }}
+                                  value={item.newSellPrice ?? ''}
+                                  onChange={(e) =>
+                                    setPurItems((prev) =>
+                                      prev.map((x, k) =>
+                                        k === idx ? { ...x, newSellPrice: e.target.value } : x
+                                      )
+                                    )
+                                  }
+                                />
+                              </div>
+                            ) : (
+                              <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                                {item.unit}
+                                {item.billRawName ? ` • Bill: "${item.billRawName}"` : ''}
+                              </div>
+                            )}
                           </td>
                           <td>
                             <input
@@ -916,7 +1349,8 @@ export default function CashBookTab({
           <div className="table-wrap">
             {purchases.length === 0 ? (
               <div style={{ padding: '32px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                No supplier purchases recorded yet. Click <strong>+ New Supplier Purchase</strong> above!
+                No supplier purchases recorded yet. Click <strong>Scan Supplier Bill (AI)</strong> or{' '}
+                <strong>+ New Supplier Purchase</strong> above!
               </div>
             ) : (
               <table className="data-table">

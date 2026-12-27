@@ -6,12 +6,16 @@ import {
   STORE_UPI_ID,
   STORE_UPI_NAME,
 } from '../services/upiQr';
+import { aiService } from '../services/aiService';
 import { CloseIcon } from './Icons';
+import VoiceInputButton from './VoiceInputButton';
 
 export default function CounterBillModal({
   products,
   orders = [],
   karigars = [],
+  aiSettings = {},
+  onOpenAiSettings,
   onQuickAddKarigar,
   onClose,
   onCreateBill,
@@ -34,6 +38,7 @@ export default function CounterBillModal({
   const [highlightIdx, setHighlightIdx] = useState(0);
   const [billItems, setBillItems] = useState([]);
   const [activeRowIdx, setActiveRowIdx] = useState(-1);
+  const [voiceBusy, setVoiceBusy] = useState(false);
 
   const [billDiscount, setBillDiscount] = useState('0');
   const [deliveryFee, setDeliveryFee] = useState('0');
@@ -221,6 +226,125 @@ export default function CounterBillModal({
     setItemSearch('');
     setHighlightIdx(0);
     searchInputRef.current?.focus();
+  };
+
+  const applyAiExtractedItems = (parsed) => {
+    setError('');
+    const extracted = Array.isArray(parsed?.items) ? parsed.items : [];
+    if (extracted.length === 0) {
+      showToast(
+        parsed?.transcript
+          ? `Heard "${parsed.transcript}" — no items detected. Try again.`
+          : 'Could not detect items from speech.'
+      );
+      return;
+    }
+
+    setBillItems((prev) => {
+      const next = [...prev];
+      extracted.forEach((ex, iIdx) => {
+        const qty = Math.max(1, Number(ex.quantity) || 1);
+        let prod = ex.productId ? products.find((p) => p.id === ex.productId) : null;
+
+        if (!prod && ex.spokenName) {
+          const sq = ex.spokenName.toLowerCase();
+          prod = products.find((p) => p.name.toLowerCase().includes(sq)) || null;
+        }
+
+        if (prod) {
+          const variants = Array.isArray(prod.variants)
+            ? prod.variants.filter((v) => v && v.unit && Number(v.price) > 0)
+            : [];
+          let chosenVar = ex.variantId
+            ? variants.find((v) => v.id === ex.variantId) || null
+            : null;
+          if (!chosenVar && variants.length > 0 && ex.unit) {
+            const uq = ex.unit.toLowerCase().replace(/\s+/g, '');
+            chosenVar =
+              variants.find((v) =>
+                v.unit.toLowerCase().replace(/\s+/g, '').includes(uq)
+              ) || variants[0];
+          }
+          const normVarId = chosenVar ? chosenVar.id : null;
+          const existingIdx = next.findIndex(
+            (row) => row.productId === prod.id && (row.variantId || null) === normVarId
+          );
+          if (existingIdx !== -1) {
+            next[existingIdx] = {
+              ...next[existingIdx],
+              quantity: Number(next[existingIdx].quantity) + qty,
+            };
+          } else {
+            next.push({
+              productId: prod.id,
+              variantId: normVarId,
+              availableVariants: variants,
+              sku: prod.sku || '',
+              name: prod.name,
+              category: prod.category || '',
+              gstRate: prod.gstRate ?? null,
+              unit: chosenVar ? chosenVar.unit : prod.unit,
+              price:
+                Number(ex.rate) > 0
+                  ? Number(ex.rate)
+                  : Number(chosenVar?.price ?? prod.price),
+              costPrice: Number(chosenVar?.purchasePrice || prod.purchasePrice || 0),
+              itemDiscount: 0,
+              quantity: qty,
+              isCustom: false,
+            });
+          }
+        } else {
+          next.push({
+            productId: `custom-ai-${Date.now()}-${iIdx}`,
+            variantId: null,
+            availableVariants: [],
+            sku: 'CUSTOM',
+            name: ex.spokenName || 'Spoken Item',
+            category: '',
+            gstRate: null,
+            unit: ex.unit || '1 Piece',
+            price: Number(ex.rate) > 0 ? Number(ex.rate) : '',
+            costPrice: 0,
+            itemDiscount: 0,
+            quantity: qty,
+            isCustom: true,
+          });
+        }
+      });
+      setActiveRowIdx(next.length - 1);
+      return next;
+    });
+
+    showToast(
+      `AI added ${extracted.length} item(s)${
+        parsed?.transcript ? `: "${parsed.transcript}"` : '!'
+      }`
+    );
+  };
+
+  const handleVoiceInput = async ({ audioBlob, textPrompt }) => {
+    if (!aiSettings?.geminiApiKey) {
+      showToast('Add your Gemini API Key in AI Settings first.');
+      onOpenAiSettings?.();
+      return;
+    }
+    setVoiceBusy(true);
+    setError('');
+    try {
+      const parsed = await aiService.parseVoiceItems({
+        apiKey: aiSettings.geminiApiKey,
+        audioBlob,
+        textPrompt,
+        products,
+        mode: 'pos',
+      });
+      applyAiExtractedItems(parsed);
+    } catch (err) {
+      setError(err.message || 'Voice AI failed.');
+    } finally {
+      setVoiceBusy(false);
+    }
   };
 
   const handleChangeLineVariant = (idx, nextVariantId) => {
@@ -632,16 +756,37 @@ export default function CounterBillModal({
       <div className="pos-main-grid">
         <div className="pos-left-col">
           <div style={{ position: 'relative' }}>
-            <div className="card-box" style={{ padding: '10px 12px' }}>
+            <div
+              className="card-box"
+              style={{
+                padding: '10px 12px',
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: '8px',
+                alignItems: 'center',
+              }}
+            >
               <input
                 ref={searchInputRef}
                 autoFocus
                 className="input-control"
-                style={{ fontSize: '0.95rem', padding: '10px 13px', borderColor: 'var(--green)' }}
+                style={{
+                  flex: '1 1 240px',
+                  fontSize: '0.95rem',
+                  padding: '10px 13px',
+                  borderColor: 'var(--green)',
+                }}
                 placeholder="Type item name or SKU (press Enter to add — works for non-catalog items too)..."
                 value={itemSearch}
                 onChange={(e) => setItemSearch(e.target.value)}
                 onKeyDown={handleSearchKeyDown}
+              />
+              <VoiceInputButton
+                label="Speak Items (AI)"
+                busy={voiceBusy}
+                onAudioCaptured={(audioBlob) => handleVoiceInput({ audioBlob })}
+                onTextSubmit={(textPrompt) => handleVoiceInput({ textPrompt })}
+                onError={(msg) => setError(msg)}
               />
             </div>
 
@@ -740,8 +885,8 @@ export default function CounterBillModal({
                 <strong style={{ display: 'block', marginBottom: '6px', fontSize: '1rem' }}>
                   Ready for Billing
                 </strong>
-                Start typing any item name above (catalog or non-catalog) and press{' '}
-                <strong>Enter</strong>.
+                Type any item above or tap <strong>Speak Items (AI)</strong> and say e.g.{' '}
+                <em>&ldquo;2 Apex 20 litre, 5 CPVC elbow half inch&rdquo;</em>.
               </div>
             ) : (
               <table className="data-table" style={{ minWidth: '680px' }}>
@@ -1166,7 +1311,6 @@ export default function CounterBillModal({
               )}
             </div>
 
-            {/* Private Karigar Selector (Never Shown on Customer Bill) */}
             <div
               style={{
                 background: 'var(--surface)',

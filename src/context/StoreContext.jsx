@@ -104,6 +104,7 @@ export function StoreProvider({ children }) {
   const [karigarMyRequests, setKarigarMyRequests] = useState([]);
 
   const [accountingSettings, setAccountingSettings] = useState(DEFAULT_ACCOUNTING);
+  const [aiSettings, setAiSettings] = useState({ geminiApiKey: '' });
   const [adminUser, setAdminUser] = useState(null);
   const [customerUser, setCustomerUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -286,6 +287,7 @@ export function StoreProvider({ children }) {
         loadedRegs,
         loadedReqs,
         loadedPricingRules,
+        loadedAiSettings,
       ] = await Promise.all([
         dataService.getOrders(),
         dataService.getPurchases(),
@@ -301,6 +303,7 @@ export function StoreProvider({ children }) {
         dataService.getAllKarigarRegistrations(),
         dataService.getAllKarigarRedeemRequests(),
         dataService.getPricingRules(),
+        dataService.getAiSettings(),
       ]);
 
       setAdminOrders(loadedOrders);
@@ -314,6 +317,7 @@ export function StoreProvider({ children }) {
       setKarigarRegistrations(loadedRegs);
       setKarigarRedeemRequests(loadedReqs);
       setPricingRules(loadedPricingRules || {});
+      setAiSettings(loadedAiSettings || { geminiApiKey: '' });
 
       const activeSettings = loyalCfg
         ? { ...DEFAULT_LOYALTY_SETTINGS, ...loyalCfg }
@@ -403,6 +407,7 @@ export function StoreProvider({ children }) {
           setKarigarRegistrations([]);
           setKarigarRedeemRequests([]);
           setPricingRules({});
+          setAiSettings({ geminiApiKey: '' });
           setOwnerUnlockedUntil(0);
         }
       } else {
@@ -417,6 +422,7 @@ export function StoreProvider({ children }) {
         setKarigarRegistrations([]);
         setKarigarRedeemRequests([]);
         setPricingRules({});
+        setAiSettings({ geminiApiKey: '' });
         setKarigarMyRegistration(null);
         setKarigarMyPortal(null);
         setKarigarMyRequests([]);
@@ -703,6 +709,20 @@ export function StoreProvider({ children }) {
     const saved = await dataService.saveAccountingSettings(fields);
     setAccountingSettings((prev) => ({ ...prev, ...saved }));
     showToast('Balance Sheet assets, loans & capital saved to cloud!');
+  };
+
+  const saveAiSettingsAdmin = async (fields) => {
+    const saved = await dataService.saveAiSettings(fields);
+    setAiSettings((prev) => ({ ...prev, ...saved }));
+    showToast('AI Settings saved!');
+    return saved;
+  };
+
+  const quickCreateProductsAdmin = async (newProducts = []) => {
+    if (!newProducts.length) return products;
+    const updated = await dataService.batchSaveProducts(newProducts);
+    setProducts(updated);
+    return updated;
   };
 
   const saveStorefrontMediaAdmin = async ({
@@ -1180,6 +1200,7 @@ export function StoreProvider({ children }) {
     karigarMyPortal,
     karigarMyRequests,
     accountingSettings,
+    aiSettings,
     adminUser,
     customerUser,
     authLoading,
@@ -1225,6 +1246,8 @@ export function StoreProvider({ children }) {
     setupOrVerifyOwnerPassword,
     lockOwnerAccess,
     saveAccountingSettingsAdmin,
+    saveAiSettingsAdmin,
+    quickCreateProductsAdmin,
     saveStorefrontMediaAdmin,
     createPlumbingSubCategoriesAdmin,
     savePricingRulesAdmin,
