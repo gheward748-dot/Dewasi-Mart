@@ -1,7 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { STORE_CONTACT_PLACEHOLDERS } from '../data/demoData';
 import { formatINR } from '../context/StoreContext';
-import { downloadLedgerPdf } from '../services/billPdf';
+import {
+  copyBillImageAndOpenWhatsApp,
+  downloadLedgerPdf,
+  shareBillPdf,
+  shareLedgerPdf,
+} from '../services/billPdf';
 import { CloseIcon } from './Icons';
 
 export default function KhataTab({
@@ -17,7 +22,6 @@ export default function KhataTab({
   const [expandedKey, setExpandedKey] = useState(null);
   const [payModalCustomer, setPayModalCustomer] = useState(null);
 
-  // Split Cash + UPI manual fields (empty by default!)
   const [payCash, setPayCash] = useState('');
   const [payUpi, setPayUpi] = useState('');
   const [payNote, setPayNote] = useState('');
@@ -288,13 +292,7 @@ export default function KhataTab({
     }
   };
 
-  const sendWhatsAppReminder = (acc) => {
-    const cleanPhone = String(acc.phone || '').replace(/\D/g, '');
-    if (cleanPhone.length < 10) {
-      showToast('This customer does not have a valid 10-digit WhatsApp number.');
-      return;
-    }
-    const waPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
+  const buildReminderMessage = (acc) => {
     const unpaidLines = acc.bills
       .filter((b) => b.billDue > 0)
       .map(
@@ -305,7 +303,7 @@ export default function KhataTab({
       )
       .join('\n');
 
-    const msg = [
+    return [
       `Namaste ${acc.name},`,
       `Gentle payment reminder from *DEWASI MART (Jojawar)*:`,
       ``,
@@ -315,12 +313,42 @@ export default function KhataTab({
       ``,
       `Pay via UPI (8875616577@okbizaxis) or Cash. For help call +91 ${STORE_CONTACT_PLACEHOLDERS.phone}. Thank you!`,
     ].join('\n');
+  };
 
+  const sendWhatsAppReminderText = (acc) => {
+    const cleanPhone = String(acc.phone || '').replace(/\D/g, '');
+    if (cleanPhone.length < 10) {
+      showToast('This customer does not have a valid 10-digit WhatsApp number.');
+      return;
+    }
+    const waPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
+    const msg = buildReminderMessage(acc);
     window.open(
       `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`,
       '_blank',
       'noopener,noreferrer'
     );
+  };
+
+  const sendWhatsAppReminderWithPdf = async (acc) => {
+    const cleanPhone = String(acc.phone || '').replace(/\D/g, '');
+    if (cleanPhone.length < 10) {
+      showToast('This customer does not have a valid 10-digit WhatsApp number.');
+      return;
+    }
+    const unpaidBills = acc.bills.filter((b) => b.billDue > 0);
+    if (unpaidBills.length === 1) {
+      await shareBillPdf(unpaidBills[0], showToast);
+      return;
+    }
+    await shareLedgerPdf(acc, buildReminderMessage(acc), showToast);
+  };
+
+  const handleCopyBillImage = async (acc) => {
+    const unpaidBills = acc.bills.filter((b) => b.billDue > 0);
+    const targetBill = unpaidBills[unpaidBills.length - 1] || acc.bills[acc.bills.length - 1];
+    if (!targetBill) return;
+    await copyBillImageAndOpenWhatsApp(targetBill, showToast);
   };
 
   const sendWhatsAppReceipt = (receipt) => {
@@ -496,9 +524,25 @@ export default function KhataTab({
                         <button
                           type="button"
                           className="btn btn-secondary btn-sm"
-                          onClick={() => sendWhatsAppReminder(acc)}
+                          onClick={() => sendWhatsAppReminderWithPdf(acc)}
+                          title="Shares Bill/Ledger PDF on mobile or downloads PDF + opens WhatsApp on PC"
                         >
-                          Remind
+                          Remind + PDF
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => handleCopyBillImage(acc)}
+                          title="Copies Bill + UPI QR image — press Ctrl+V in WhatsApp!"
+                        >
+                          Copy Bill Img
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => sendWhatsAppReminderText(acc)}
+                        >
+                          Text
                         </button>
                       </>
                     )}
