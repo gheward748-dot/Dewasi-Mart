@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { STORE_CONTACT_PLACEHOLDERS } from '../data/demoData';
 import { formatINR } from '../context/StoreContext';
 import {
+  copyBillImageAndOpenWhatsApp,
   downloadBillPdf,
   numberToIndianWords,
   shareBillPdf,
@@ -53,6 +54,7 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
   const [notes, setNotes] = useState(order.notes || '');
   const [saving, setSaving] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [copyingImg, setCopyingImg] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState('');
 
   const liveOrder = useMemo(() => {
@@ -175,6 +177,18 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
       await shareBillPdf(liveOrder, showToast);
     } finally {
       setSharing(false);
+    }
+  };
+
+  const handleCopyBillImg = async () => {
+    setCopyingImg(true);
+    try {
+      await copyBillImageAndOpenWhatsApp(liveOrder, showToast);
+    } catch (err) {
+      console.error('Copy bill image error:', err);
+      showToast('Could not copy bill image.');
+    } finally {
+      setCopyingImg(false);
     }
   };
 
@@ -326,7 +340,6 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
           maxWidth: '780px',
           maxHeight: '92vh',
           overflowY: 'auto',
-          padding: '22px',
           boxShadow: 'var(--shadow-lg)',
         }}
         onClick={(e) => e.stopPropagation()}
@@ -354,10 +367,19 @@ export default function BillModal({ order, onClose, onSaveUpdates, showToast }) 
             <button
               type="button"
               className="btn btn-primary btn-sm"
+              onClick={handleCopyBillImg}
+              disabled={copyingImg}
+              title="Copies Bill + UPI QR as an image and opens WhatsApp — press Ctrl+V to send!"
+            >
+              {copyingImg ? 'Copying...' : 'Copy Bill Img (Ctrl+V)'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
               onClick={handleSharePdf}
               disabled={sharing}
             >
-              {sharing ? 'Preparing PDF...' : 'Share PDF (WhatsApp)'}
+              {sharing ? 'Preparing PDF...' : 'Share PDF'}
             </button>
             <button
               type="button"
