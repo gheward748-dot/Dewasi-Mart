@@ -57,6 +57,14 @@ export default function KarigarLoyaltyTab({
   const [kNotes, setKNotes] = useState('');
   const [savingKarigar, setSavingKarigar] = useState(false);
 
+  // Edit Existing Karigar Modal (Change Painter <-> Plumber without deleting)
+  const [editTarget, setEditTarget] = useState(null);
+  const [editName, setEditName] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editTrade, setEditTrade] = useState('Painter');
+  const [editNotes, setEditNotes] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+
   // Tag Existing Bill Modal
   const [showTagBill, setShowTagBill] = useState(false);
   const [billSearch, setBillSearch] = useState('');
@@ -217,6 +225,37 @@ export default function KarigarLoyaltyTab({
       setShowAddKarigar(false);
     } finally {
       setSavingKarigar(false);
+    }
+  };
+
+  const openEditModal = (k) => {
+    setEditTarget(k);
+    setEditName(k.name || '');
+    setEditPhone(k.phone || '');
+    setEditTrade(k.trade || 'Painter');
+    setEditNotes(k.notes || '');
+  };
+
+  const handleConfirmEdit = async (e) => {
+    e.preventDefault();
+    if (!editTarget || !editName.trim()) {
+      showToast('Enter painter or plumber name.');
+      return;
+    }
+    setSavingEdit(true);
+    try {
+      await onSaveKarigar({
+        id: editTarget.id,
+        name: editName.trim(),
+        phone: editPhone.trim(),
+        trade: editTrade,
+        notes: editNotes.trim(),
+        ...(editTarget.approvedUid ? { approvedUid: editTarget.approvedUid } : {}),
+        ...(editTarget.createdAt ? { createdAt: editTarget.createdAt } : {}),
+      });
+      setEditTarget(null);
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -915,6 +954,14 @@ export default function KarigarLoyaltyTab({
 
                     <button
                       type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => openEditModal(k)}
+                    >
+                      Edit
+                    </button>
+
+                    <button
+                      type="button"
                       className="btn btn-ghost btn-sm"
                       onClick={() => setExpandedId(isOpen ? null : k.id)}
                     >
@@ -1059,6 +1106,86 @@ export default function KarigarLoyaltyTab({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Edit Karigar Modal (Change Painter <-> Plumber without deleting) */}
+      {editTarget && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(16, 24, 20, 0.58)',
+            zIndex: 85,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '14px',
+          }}
+          onClick={() => setEditTarget(null)}
+        >
+          <div
+            className="card-box"
+            style={{ width: '100%', maxWidth: '460px', boxShadow: 'var(--shadow-lg)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+              <h3 style={{ fontSize: '1.12rem' }}>Edit Karigar Profile</h3>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditTarget(null)}>
+                <CloseIcon size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmEdit} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div className="form-field">
+                <label>Full Name *</label>
+                <input
+                  className="input-control"
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  autoFocus
+                />
+              </div>
+              <div className="form-field">
+                <label>10-Digit Phone</label>
+                <input
+                  type="tel"
+                  maxLength={10}
+                  className="input-control"
+                  value={editPhone}
+                  onChange={(e) => setEditPhone(e.target.value)}
+                />
+              </div>
+              <div className="form-field">
+                <label>Trade / Role</label>
+                <select
+                  className="select-control"
+                  value={editTrade}
+                  onChange={(e) => setEditTrade(e.target.value)}
+                >
+                  <option value="Painter">Painter</option>
+                  <option value="Plumber">Plumber</option>
+                  <option value="Mason">Mason / Contractor</option>
+                </select>
+              </div>
+              <div className="form-field">
+                <label>Notes / UPI</label>
+                <input
+                  className="input-control"
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                />
+              </div>
+              <div style={{ display: 'flex', gap: '10px', marginTop: '6px' }}>
+                <button type="submit" className="btn btn-primary btn-full" disabled={savingEdit}>
+                  {savingEdit ? 'Saving...' : 'Save Changes'}
+                </button>
+                <button type="button" className="btn btn-secondary" onClick={() => setEditTarget(null)}>
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 
