@@ -287,14 +287,15 @@ export default function CatalogPage() {
               </div>
             </div>
 
-            {/* Sub-Sub-Category / Company Logo Strip Right at the Top of Items */}
+            {/* Sub-Sub-Category / Bigger Logo-Only Strip at the Top of Items */}
             {activeSubSubs.length > 0 && (
               <div
                 style={{
                   display: 'flex',
-                  gap: '8px',
+                  alignItems: 'center',
+                  gap: '10px',
                   overflowX: 'auto',
-                  paddingBottom: '10px',
+                  paddingBottom: '12px',
                   marginBottom: '10px',
                   scrollbarWidth: 'none',
                   WebkitOverflowScrolling: 'touch',
@@ -306,11 +307,12 @@ export default function CatalogPage() {
                   onClick={() => setSelectedSubSubCategory('All')}
                   style={{
                     flexShrink: 0,
+                    height: '58px',
                     display: 'flex',
                     alignItems: 'center',
-                    gap: '7px',
-                    padding: '6px 12px',
-                    borderRadius: '10px',
+                    justifyContent: 'center',
+                    padding: '0 16px',
+                    borderRadius: '12px',
                     border:
                       selectedSubSubCategory === 'All'
                         ? '2px solid var(--green)'
@@ -319,12 +321,12 @@ export default function CatalogPage() {
                       selectedSubSubCategory === 'All' ? 'var(--green-soft)' : '#ffffff',
                     color:
                       selectedSubSubCategory === 'All' ? 'var(--green-dark)' : 'var(--text)',
-                    fontSize: '0.82rem',
+                    fontSize: '0.88rem',
                     fontWeight: selectedSubSubCategory === 'All' ? 700 : 600,
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  <span>All ({productsInCatAndSub.length})</span>
+                  All ({productsInCatAndSub.length})
                 </button>
 
                 {activeSubSubs.map((ss) => {
@@ -334,42 +336,43 @@ export default function CatalogPage() {
                     <button
                       key={ss.id}
                       type="button"
+                      title={ss.label || ss.name}
+                      aria-label={ss.label || ss.name}
                       onClick={() => setSelectedSubSubCategory(ss.name)}
                       style={{
                         flexShrink: 0,
+                        height: '58px',
+                        minWidth: ss.imageUrl ? '84px' : 'auto',
                         display: 'flex',
                         alignItems: 'center',
-                        gap: '8px',
-                        padding: '5px 11px',
-                        borderRadius: '10px',
+                        justifyContent: 'center',
+                        padding: ss.imageUrl ? '6px 12px' : '0 14px',
+                        borderRadius: '12px',
                         border: isActive
                           ? '2px solid var(--green)'
                           : '1px solid var(--border)',
                         background: isActive ? 'var(--green-soft)' : '#ffffff',
                         color: isActive ? 'var(--green-dark)' : 'var(--text)',
-                        fontSize: '0.82rem',
+                        fontSize: '0.84rem',
                         fontWeight: isActive ? 700 : 600,
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      {ss.imageUrl && (
+                      {ss.imageUrl ? (
                         <img
                           src={ss.imageUrl}
-                          alt={ss.name}
+                          alt={ss.label || ss.name}
                           style={{
-                            width: '28px',
-                            height: '28px',
+                            height: '44px',
+                            width: 'auto',
+                            maxWidth: '116px',
                             objectFit: 'contain',
-                            borderRadius: '6px',
-                            background: '#ffffff',
-                            border: '1px solid var(--border)',
+                            display: 'block',
                           }}
                         />
+                      ) : (
+                        <span>{ss.label || ss.name}</span>
                       )}
-                      <span>
-                        {ss.label || ss.name}
-                        {ss.count > 0 ? ` (${ss.count})` : ''}
-                      </span>
                     </button>
                   );
                 })}
