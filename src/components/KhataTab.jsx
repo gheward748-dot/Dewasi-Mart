@@ -9,6 +9,67 @@ import {
 } from '../services/billPdf';
 import { CloseIcon } from './Icons';
 
+function compressAttachmentImage(file, maxSize = 900, quality = 0.72) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file.'));
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxSize || height > maxSize) {
+          if (width > height) {
+            height = Math.round((height * maxSize) / width);
+            width = maxSize;
+          } else {
+            width = Math.round((width * maxSize) / height);
+            height = maxSize;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        if (dataUrl.length > 480000) {
+          reject(new Error('Photo is still too large. Please pick a smaller image.'));
+          return;
+        }
+        resolve({ name: file.name || 'photo.jpg', type: 'image/jpeg', dataUrl });
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function readAttachmentFile(file) {
+  if (file.type.startsWith('image/')) {
+    return compressAttachmentImage(file);
+  }
+  if (file.size > 420 * 1024) {
+    return Promise.reject(
+      new Error('File is larger than 420 KB. Upload a photo/screenshot or smaller PDF.')
+    );
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read file.'));
+    reader.onload = () => {
+      resolve({
+        name: file.name || 'attachment',
+        type: file.type || 'application/octet-stream',
+        dataUrl: String(reader.result || ''),
+      });
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export default function KhataTab({
   orders,
   purchases = [],
@@ -16,6 +77,7 @@ export default function KhataTab({
   onRecordPayments,
   onRecordSupplierPayments,
   onCreatePurchase,
+  onDeletePurchase,
   onOpenBill,
   onOpenQr,
   showToast,
@@ -24,12 +86,14 @@ export default function KhataTab({
   const [search, setSearch] = useState('');
   const [filterMode, setFilterMode] = useState('due');
   const [expandedKey, setExpandedKey] = useState(null);
+  const [previewAttachment, setPreviewAttachment] = useState(null);
 
   // Customer (Debtor) payment modal
   const [payModalCustomer, setPayModalCustomer] = useState(null);
   const [payCash, setPayCash] = useState('');
   const [payUpi, setPayUpi] = useState('');
   const [payNote, setPayNote] = useState('');
+  const [payAttachment, setPayAttachment] = useState(null);
   const [targetBillId, setTargetBillId] = useState('AUTO');
   const [savingPay, setSavingPay] = useState(false);
   const [lastReceipt, setLastReceipt] = useState(null);
@@ -39,10 +103,11 @@ export default function KhataTab({
   const [supPayCash, setSupPayCash] = useState('');
   const [supPayUpi, setSupPayUpi] = useState('');
   const [supPayNote, setSupPayNote] = useState('');
+  const [supPayAttachment, setSupPayAttachment] = useState(null);
   const [supTargetPurId, setSupTargetPurId] = useState('AUTO');
   const [savingSupPay, setSavingSupPay] = useState(false);
 
-  // Direct Supplier Credit / Opening Balance form
+  // Add Supplier Credit / Bill modal or form
   const [showAddCreditor, setShowAddCreditor] = useState(false);
   const [credName, setCredName] = useState('');
   const [credPhone, setCredPhone] = useState('');
@@ -50,7 +115,32 @@ export default function KhataTab({
   const [credTotal, setCredTotal] = useState('');
   const [credPaid, setCredPaid] = useState('0');
   const [credNote, setCredNote] = useState('');
+  const [credAttachment, setCredAttachment] = useState(null);
   const [savingCred, setSavingCred] = useState(false);
+
+  const handleAttachFile = async (e, setter) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const att = await readAttachmentFile(file);
+      setter(att);
+    } catch (err) {
+      showToast(err.message || 'Could not attach file.');
+    }
+  };
+
+  const openOrDownloadAttachment = (att) => {
+    if (!att?.dataUrl) return;
+    if (att.type?.startsWith('image/') || att.dataUrl.startsWith('data:image/')) {
+      setPreviewAttachment(att);
+    } else {
+      const a = document.createElement('a');
+      a.href = att.dataUrl;
+      a.download = att.name || 'attachment';
+      a.click();
+    }
+  };
 
   const customerAccounts = useMemo(() => {
     const map = {};
@@ -119,9 +209,10 @@ export default function KhataTab({
       acc.rawEvents.push({
         date: o.createdAt,
         ref: o.id,
-        particulars: `${o.source === 'Shop Counter' ? 'Counter Bill' : 'Order'} (${(o.items || []).length} items)`,
+        particulars: `${o.source === 'Shop Counter' ? 'Counter Bill' : 'Order'} (${(o.items || []).length} items)${o.notes ? ' — ' + o.notes : ''}`,
         debit: billTotal,
         credit: 0,
+        attachment: null,
       });
 
       const historySum = (o.paymentHistory || []).reduce(
@@ -136,6 +227,7 @@ export default function KhataTab({
           particulars: `Paid at Billing (${o.paymentMethod || 'Cash'})`,
           debit: 0,
           credit: initialPaid,
+          attachment: null,
         });
       }
 
@@ -143,9 +235,10 @@ export default function KhataTab({
         acc.rawEvents.push({
           date: p.date,
           ref: o.id,
-          particulars: `Payment Received (${p.method})${p.note ? ' - ' + p.note : ''}`,
+          particulars: `Payment Received (${p.method})${p.note ? ' — ' + p.note : ''}`,
           debit: 0,
           credit: Number(p.amount) || 0,
+          attachment: p.attachment || null,
         });
       });
     });
@@ -157,9 +250,10 @@ export default function KhataTab({
       map[key].rawEvents.push({
         date: ret.createdAt,
         ref: ret.id,
-        particulars: `Sales Return Credit (${ret.orderId || ''})${ret.reason ? ' - ' + ret.reason : ''}`,
+        particulars: `Sales Return Credit (${ret.orderId || ''})${ret.reason ? ' — ' + ret.reason : ''}`,
         debit: 0,
         credit: Number(ret.total) || 0,
+        attachment: null,
       });
     });
 
@@ -225,15 +319,18 @@ export default function KhataTab({
         purDue,
       });
 
+      const itemsDesc =
+        (pur.items || []).length > 0
+          ? `Purchase (${pur.items.length} items)`
+          : 'Credit / Opening Balance';
       acc.rawEvents.push({
         date: pur.createdAt,
         ref: pur.invoiceNo ? `${pur.id} (${pur.invoiceNo})` : pur.id,
-        particulars:
-          (pur.items || []).length > 0
-            ? `Purchase (${pur.items.length} items)`
-            : pur.note || 'Supplier Credit / Opening Balance',
+        rawPurchaseId: (pur.items || []).length === 0 ? pur.id : null,
+        particulars: `${itemsDesc}${pur.note ? ' — ' + pur.note : ''}`,
         debit: purTotal,
         credit: 0,
+        attachment: pur.attachment || null,
       });
 
       const historySum = (pur.paymentHistory || []).reduce(
@@ -248,6 +345,7 @@ export default function KhataTab({
           particulars: `Paid on Purchase (${pur.paymentMethod || 'Cash'})`,
           debit: 0,
           credit: initialPaid,
+          attachment: null,
         });
       }
 
@@ -255,9 +353,10 @@ export default function KhataTab({
         acc.rawEvents.push({
           date: p.date,
           ref: pur.id,
-          particulars: `Paid to Supplier (${p.method})${p.note ? ' - ' + p.note : ''}`,
+          particulars: `Paid to Supplier (${p.method})${p.note ? ' — ' + p.note : ''}`,
           debit: 0,
           credit: Number(p.amount) || 0,
+          attachment: p.attachment || null,
         });
       });
     });
@@ -325,6 +424,7 @@ export default function KhataTab({
     setPayCash('');
     setPayUpi('');
     setPayNote('');
+    setPayAttachment(null);
     setTargetBillId('AUTO');
   };
 
@@ -333,7 +433,20 @@ export default function KhataTab({
     setSupPayCash('');
     setSupPayUpi('');
     setSupPayNote('');
+    setSupPayAttachment(null);
     setSupTargetPurId('AUTO');
+  };
+
+  const openAddCreditForSupplier = (sup = null) => {
+    setCredName(sup?.name || '');
+    setCredPhone(sup?.phone && sup.phone !== '-' ? sup.phone : '');
+    setCredInv('');
+    setCredTotal('');
+    setCredPaid('0');
+    setCredNote('');
+    setCredAttachment(null);
+    setShowAddCreditor(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const totalEntering = Math.round((Number(payCash) || 0) + (Number(payUpi) || 0));
@@ -414,6 +527,7 @@ export default function KhataTab({
         method: methodStr,
         date: nowIso,
         note: payNote.trim(),
+        ...(idx === 0 && payAttachment ? { attachment: payAttachment } : {}),
       };
       updates.push({
         orderId: bill.id,
@@ -520,6 +634,7 @@ export default function KhataTab({
         method: methodStr,
         date: nowIso,
         note: supPayNote.trim(),
+        ...(idx === 0 && supPayAttachment ? { attachment: supPayAttachment } : {}),
       };
 
       updates.push({
@@ -566,15 +681,18 @@ export default function KhataTab({
           paidAmount: Math.min(totNum, paidNum),
           paymentMethod: paidNum > 0 ? 'Cash' : 'Credit',
           note: credNote.trim() || 'Creditor Khata Entry',
+          ...(credAttachment ? { attachment: credAttachment } : {}),
         },
         false
       );
+      setExpandedKey(`sup-${credName.trim().toLowerCase()}`);
       setCredName('');
       setCredPhone('');
       setCredInv('');
       setCredTotal('');
       setCredPaid('0');
       setCredNote('');
+      setCredAttachment(null);
       setShowAddCreditor(false);
     } finally {
       setSavingCred(false);
@@ -665,7 +783,6 @@ export default function KhataTab({
 
   return (
     <div>
-      {/* Switcher: Debtors (Customers) vs Creditors (Suppliers) */}
       <div
         style={{
           display: 'flex',
@@ -703,9 +820,12 @@ export default function KhataTab({
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            onClick={() => setShowAddCreditor((v) => !v)}
+            onClick={() => {
+              if (showAddCreditor) setShowAddCreditor(false);
+              else openAddCreditForSupplier(null);
+            }}
           >
-            {showAddCreditor ? 'Close Form' : '+ Add Supplier Credit / Opening Balance'}
+            {showAddCreditor ? 'Close Form' : '+ Add New Supplier Credit'}
           </button>
         )}
       </div>
@@ -753,14 +873,14 @@ export default function KhataTab({
           style={{ marginBottom: '16px', borderColor: 'var(--green)' }}
         >
           <h3 style={{ fontSize: '1.05rem', marginBottom: '10px' }}>
-            Add Supplier Credit / Opening Payable (Does Not Change Stock)
+            Add Supplier Credit / Bill Entry (Does Not Change Stock)
           </h3>
           <div className="form-grid">
             <div className="form-field">
               <label>Supplier / Creditor Name *</label>
               <input
                 className="input-control"
-                placeholder="e.g., Jodhpur Paint Agency"
+                placeholder="e.g., Tarpin Jodhpur"
                 value={credName}
                 onChange={(e) => setCredName(e.target.value)}
                 autoFocus
@@ -787,18 +907,18 @@ export default function KhataTab({
               />
             </div>
             <div className="form-field">
-              <label>Total Credit Amount (₹) *</label>
+              <label>Credit Amount (₹) *</label>
               <input
                 type="number"
                 min="1"
                 className="input-control"
-                placeholder="Total payable ₹"
+                placeholder="Amount ₹"
                 value={credTotal}
                 onChange={(e) => setCredTotal(e.target.value)}
               />
             </div>
             <div className="form-field">
-              <label>Already Paid (₹)</label>
+              <label>Already Paid Now (₹)</label>
               <input
                 type="number"
                 min="0"
@@ -808,10 +928,33 @@ export default function KhataTab({
               />
             </div>
             <div className="form-field">
-              <label>Note / Remarks</label>
+              <label>Attach Bill Photo / PDF (optional)</label>
               <input
+                type="file"
+                accept="image/*,application/pdf"
+                onChange={(e) => handleAttachFile(e, setCredAttachment)}
+                style={{ fontSize: '0.8rem' }}
+              />
+              {credAttachment && (
+                <div style={{ fontSize: '0.76rem', color: 'var(--green-dark)', display: 'flex', gap: '8px', alignItems: 'center' }}>
+                  <span>Attached: {credAttachment.name}</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ padding: '1px 6px', fontSize: '0.72rem' }}
+                    onClick={() => setCredAttachment(null)}
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
+            </div>
+            <div className="form-field full">
+              <label>Notes / Particulars</label>
+              <textarea
+                rows={2}
                 className="input-control"
-                placeholder="e.g., Opening Udhaar balance"
+                placeholder="Write item details, tempo charge, or remarks..."
                 value={credNote}
                 onChange={(e) => setCredNote(e.target.value)}
               />
@@ -1017,12 +1160,13 @@ export default function KhataTab({
                         Debtor Statement / Ledger (Debit &amp; Credit History)
                       </strong>
                       <div className="table-wrap" style={{ marginBottom: '14px' }}>
-                        <table className="data-table" style={{ minWidth: '580px' }}>
+                        <table className="data-table" style={{ minWidth: '620px' }}>
                           <thead>
                             <tr>
                               <th>Date</th>
                               <th>Ref No.</th>
-                              <th>Particulars</th>
+                              <th>Particulars &amp; Notes</th>
+                              <th>File / Photo</th>
                               <th>Debit (Bill)</th>
                               <th>Credit (Paid/Ret)</th>
                               <th>Running Balance</th>
@@ -1036,6 +1180,20 @@ export default function KhataTab({
                                   <strong>{row.ref}</strong>
                                 </td>
                                 <td>{row.particulars}</td>
+                                <td>
+                                  {row.attachment ? (
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      style={{ fontSize: '0.74rem', padding: '3px 8px' }}
+                                      onClick={() => openOrDownloadAttachment(row.attachment)}
+                                    >
+                                      View File
+                                    </button>
+                                  ) : (
+                                    '-'
+                                  )}
+                                </td>
                                 <td style={{ color: row.debit > 0 ? 'var(--text)' : 'var(--text-light)' }}>
                                   {row.debit > 0 ? formatINR(row.debit) : '-'}
                                 </td>
@@ -1103,10 +1261,10 @@ export default function KhataTab({
                       <strong style={{ fontSize: '1.05rem' }}>{sup.name}</strong>
                       <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
                         {sup.phone !== '-' ? `Phone: ${sup.phone} • ` : ''}
-                        {sup.bills.length} purchase bill(s)
+                        {sup.bills.length} purchase / credit entry(s)
                       </div>
                       <div style={{ fontSize: '0.8rem', color: 'var(--text-light)', marginTop: '2px' }}>
-                        Total Purchased: {formatINR(sup.totalBilled)} | Paid: {formatINR(sup.totalPaid)}
+                        Total Credit / Purchased: {formatINR(sup.totalBilled)} | Paid: {formatINR(sup.totalPaid)}
                       </div>
                     </div>
 
@@ -1125,13 +1283,24 @@ export default function KhataTab({
                         </strong>
                       </div>
 
+                      {onCreatePurchase && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
+                          onClick={() => openAddCreditForSupplier(sup)}
+                        >
+                          + Add Bill / Credit
+                        </button>
+                      )}
+
                       {sup.totalDue > 0 && onRecordSupplierPayments && (
                         <button
                           type="button"
                           className="btn btn-primary btn-sm"
                           onClick={() => openPaySupplier(sup)}
                         >
-                          + Pay Supplier
+                          − Pay Supplier
                         </button>
                       )}
 
@@ -1165,18 +1334,20 @@ export default function KhataTab({
                       }}
                     >
                       <strong style={{ fontSize: '0.88rem', display: 'block', marginBottom: '8px' }}>
-                        Creditor Statement / Ledger (Purchases &amp; Payments Made)
+                        Creditor Statement / Ledger (Credit Taken &amp; Payments Made)
                       </strong>
                       <div className="table-wrap">
-                        <table className="data-table" style={{ minWidth: '580px' }}>
+                        <table className="data-table" style={{ minWidth: '640px' }}>
                           <thead>
                             <tr>
                               <th>Date</th>
                               <th>Ref No.</th>
-                              <th>Particulars</th>
-                              <th>Purchase (Bill)</th>
-                              <th>Paid</th>
-                              <th>Payable Balance</th>
+                              <th>Particulars &amp; Notes</th>
+                              <th>File / Photo</th>
+                              <th>You Got (Credit)</th>
+                              <th>You Paid</th>
+                              <th>Balance</th>
+                              {onDeletePurchase && <th>Del</th>}
                             </tr>
                           </thead>
                           <tbody>
@@ -1187,7 +1358,21 @@ export default function KhataTab({
                                   <strong>{row.ref}</strong>
                                 </td>
                                 <td>{row.particulars}</td>
-                                <td style={{ color: row.debit > 0 ? 'var(--text)' : 'var(--text-light)' }}>
+                                <td>
+                                  {row.attachment ? (
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      style={{ fontSize: '0.74rem', padding: '3px 8px' }}
+                                      onClick={() => openOrDownloadAttachment(row.attachment)}
+                                    >
+                                      View File
+                                    </button>
+                                  ) : (
+                                    '-'
+                                  )}
+                                </td>
+                                <td style={{ color: row.debit > 0 ? 'var(--danger)' : 'var(--text-light)', fontWeight: row.debit > 0 ? 700 : 400 }}>
                                   {row.debit > 0 ? formatINR(row.debit) : '-'}
                                 </td>
                                 <td style={{ color: row.credit > 0 ? 'var(--green-dark)' : 'var(--text-light)', fontWeight: row.credit > 0 ? 700 : 400 }}>
@@ -1198,6 +1383,25 @@ export default function KhataTab({
                                     {formatINR(row.runningBalance)} {row.runningBalance > 0 ? 'Cr' : ''}
                                   </span>
                                 </td>
+                                {onDeletePurchase && (
+                                  <td>
+                                    {row.rawPurchaseId ? (
+                                      <button
+                                        type="button"
+                                        className="btn btn-danger btn-sm"
+                                        onClick={() => {
+                                          if (window.confirm(`Delete entry ${row.rawPurchaseId}?`)) {
+                                            onDeletePurchase(row.rawPurchaseId);
+                                          }
+                                        }}
+                                      >
+                                        Del
+                                      </button>
+                                    ) : (
+                                      '-'
+                                    )}
+                                  </td>
+                                )}
                               </tr>
                             ))}
                           </tbody>
@@ -1228,7 +1432,7 @@ export default function KhataTab({
         >
           <div
             className="card-box"
-            style={{ width: '100%', maxWidth: '480px', boxShadow: 'var(--shadow-lg)' }}
+            style={{ width: '100%', maxWidth: '490px', maxHeight: '92vh', overflowY: 'auto', boxShadow: 'var(--shadow-lg)' }}
             onClick={(e) => e.stopPropagation()}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
@@ -1324,13 +1528,37 @@ export default function KhataTab({
               </div>
 
               <div className="form-field">
-                <label>Note (optional)</label>
-                <input
+                <label>Notes / Remarks (optional)</label>
+                <textarea
+                  rows={2}
                   className="input-control"
-                  placeholder="e.g., Half cash + half GPay"
+                  placeholder="e.g., Half cash + half GPay screenshot attached"
                   value={payNote}
                   onChange={(e) => setPayNote(e.target.value)}
                 />
+              </div>
+
+              <div className="form-field">
+                <label>Attach Screenshot / Photo / PDF (optional)</label>
+                <input
+                  type="file"
+                  accept="image/*,application/pdf"
+                  onChange={(e) => handleAttachFile(e, setPayAttachment)}
+                  style={{ fontSize: '0.8rem' }}
+                />
+                {payAttachment && (
+                  <div style={{ fontSize: '0.76rem', color: 'var(--green-dark)', display: 'flex', gap: '8px', alignItems: 'center' }}>
+                    <span>Attached: {payAttachment.name}</span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ padding: '1px 6px', fontSize: '0.72rem' }}
+                      onClick={() => setPayAttachment(null)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div style={{ display: 'flex', gap: '10px', marginTop: '6px' }}>
@@ -1367,7 +1595,7 @@ export default function KhataTab({
         >
           <div
             className="card-box"
-            style={{ width: '100%', maxWidth: '480px', boxShadow: 'var(--shadow-lg)' }}
+            style={{ width: '100%', maxWidth: '490px', maxHeight: '92vh', overflowY: 'auto', boxShadow: 'var(--shadow-lg)' }}
             onClick={(e) => e.stopPropagation()}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
@@ -1463,13 +1691,37 @@ export default function KhataTab({
               </div>
 
               <div className="form-field">
-                <label>Note (optional)</label>
-                <input
+                <label>Notes / Remarks (optional)</label>
+                <textarea
+                  rows={2}
                   className="input-control"
                   placeholder="e.g., NEFT ref / RTGS / Cash given to driver"
                   value={supPayNote}
                   onChange={(e) => setSupPayNote(e.target.value)}
                 />
+              </div>
+
+              <div className="form-field">
+                <label>Attach Payment Screenshot / Receipt / PDF (optional)</label>
+                <input
+                  type="file"
+                  accept="image/*,application/pdf"
+                  onChange={(e) => handleAttachFile(e, setSupPayAttachment)}
+                  style={{ fontSize: '0.8rem' }}
+                />
+                {supPayAttachment && (
+                  <div style={{ fontSize: '0.76rem', color: 'var(--green-dark)', display: 'flex', gap: '8px', alignItems: 'center' }}>
+                    <span>Attached: {supPayAttachment.name}</span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ padding: '1px 6px', fontSize: '0.72rem' }}
+                      onClick={() => setSupPayAttachment(null)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div style={{ display: 'flex', gap: '10px', marginTop: '6px' }}>
@@ -1485,6 +1737,54 @@ export default function KhataTab({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* IMAGE ATTACHMENT LIGHTBOX */}
+      {previewAttachment && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(16, 24, 20, 0.78)',
+            zIndex: 98,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+          onClick={() => setPreviewAttachment(null)}
+        >
+          <div
+            className="card-box"
+            style={{ width: '100%', maxWidth: '640px', textAlign: 'center', boxShadow: 'var(--shadow-lg)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+              <strong style={{ fontSize: '0.95rem' }}>{previewAttachment.name}</strong>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <a
+                  href={previewAttachment.dataUrl}
+                  download={previewAttachment.name || 'attachment.jpg'}
+                  className="btn btn-secondary btn-sm"
+                >
+                  Download
+                </a>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setPreviewAttachment(null)}
+                >
+                  <CloseIcon size={18} />
+                </button>
+              </div>
+            </div>
+            <img
+              src={previewAttachment.dataUrl}
+              alt={previewAttachment.name}
+              style={{ maxWidth: '100%', maxHeight: '72vh', objectFit: 'contain', borderRadius: '8px' }}
+            />
           </div>
         </div>
       )}

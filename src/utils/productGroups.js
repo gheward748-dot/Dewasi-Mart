@@ -34,29 +34,42 @@ export function groupCatalogProducts(products = []) {
     if (explicitVariants.length > 0) {
       const sorted = [...explicitVariants].sort((a, b) => Number(a.price) - Number(b.price));
       const primary = sorted[0];
-      result.push({
-        groupKey: `var-${product.id}`,
-        baseName: product.name,
-        primaryProduct: {
-          ...product,
-          price: Number(primary.price),
-          mrp: Number(primary.mrp) || Number(primary.price),
-          unit: primary.unit,
-        },
-        options: sorted.map((v) => ({
+      const options = sorted.map((v) => {
+        const brand = String(v.brand || product.brand || '').trim();
+        const displayLabel = brand ? `${brand} • ${v.unit}` : v.unit;
+        return {
           optionKey: `${product.id}__${v.id}`,
           productId: product.id,
           variantId: v.id,
+          brand,
           label: v.unit,
+          displayLabel,
           price: Number(v.price),
           mrp: Number(v.mrp) || Number(v.price),
           product: {
             ...product,
             price: Number(v.price),
             mrp: Number(v.mrp) || Number(v.price),
-            unit: v.unit,
+            unit: displayLabel,
           },
-        })),
+        };
+      });
+
+      const brands = Array.from(new Set(options.map((o) => o.brand).filter(Boolean)));
+      const sizes = Array.from(new Set(options.map((o) => o.label).filter(Boolean)));
+
+      result.push({
+        groupKey: `var-${product.id}`,
+        baseName: product.name,
+        brands,
+        sizes,
+        primaryProduct: {
+          ...product,
+          price: Number(primary.price),
+          mrp: Number(primary.mrp) || Number(primary.price),
+          unit: primary.brand ? `${primary.brand} • ${primary.unit}` : primary.unit,
+        },
+        options,
       });
       return;
     }
@@ -91,16 +104,22 @@ export function groupCatalogProducts(products = []) {
     const lowestPriced = sorted[0].product;
 
     if (sorted.length === 1) {
+      const brand = String(lowestPriced.brand || '').trim();
+      const label = lowestPriced.unit || sorted[0].packLabel;
       return {
         groupKey: item.groupKey,
         baseName: lowestPriced.name,
+        brands: brand ? [brand] : [],
+        sizes: [label],
         primaryProduct: lowestPriced,
         options: [
           {
             optionKey: lowestPriced.id,
             productId: lowestPriced.id,
             variantId: null,
-            label: lowestPriced.unit || sorted[0].packLabel,
+            brand,
+            label,
+            displayLabel: brand ? `${brand} • ${label}` : label,
             price: Number(lowestPriced.price),
             mrp: Number(lowestPriced.mrp) || Number(lowestPriced.price),
             product: lowestPriced,
@@ -109,23 +128,36 @@ export function groupCatalogProducts(products = []) {
       };
     }
 
+    const options = sorted.map(({ product, packLabel }) => {
+      const brand = String(product.brand || '').trim();
+      const label = packLabel || product.unit;
+      return {
+        optionKey: product.id,
+        productId: product.id,
+        variantId: null,
+        brand,
+        label,
+        displayLabel: brand ? `${brand} • ${label}` : label,
+        price: Number(product.price),
+        mrp: Number(product.mrp) || Number(product.price),
+        product,
+      };
+    });
+
+    const brands = Array.from(new Set(options.map((o) => o.brand).filter(Boolean)));
+    const sizes = Array.from(new Set(options.map((o) => o.label).filter(Boolean)));
+
     return {
       groupKey: item.groupKey,
       baseName: item.baseName,
+      brands,
+      sizes,
       primaryProduct: {
         ...lowestPriced,
         name: item.baseName,
         imageUrl: lowestPriced.imageUrl || primaryWithImg.imageUrl || '',
       },
-      options: sorted.map(({ product, packLabel }) => ({
-        optionKey: product.id,
-        productId: product.id,
-        variantId: null,
-        label: packLabel || product.unit,
-        price: Number(product.price),
-        mrp: Number(product.mrp) || Number(product.price),
-        product,
-      })),
+      options,
     };
   });
 }

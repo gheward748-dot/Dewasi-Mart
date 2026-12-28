@@ -8,6 +8,7 @@ import ProductOptionsModal from '../components/ProductOptionsModal';
 export default function ProductDetailPage() {
   const { products, selectedProductId, addToCart, navigate } = useStore();
   const [qty, setQty] = useState(1);
+  const [selectedBrand, setSelectedBrand] = useState('');
   const [selectedOptionKey, setSelectedOptionKey] = useState('');
   const [activeOptionsGroup, setActiveOptionsGroup] = useState(null);
 
@@ -23,13 +24,17 @@ export default function ProductDetailPage() {
     return {
       groupKey: raw.id,
       baseName: raw.name,
+      brands: raw.brand ? [raw.brand] : [],
+      sizes: [raw.unit],
       primaryProduct: raw,
       options: [
         {
           optionKey: raw.id,
           productId: raw.id,
           variantId: null,
+          brand: raw.brand || '',
           label: raw.unit,
+          displayLabel: raw.brand ? `${raw.brand} • ${raw.unit}` : raw.unit,
           price: Number(raw.price),
           mrp: Number(raw.mrp) || Number(raw.price),
           product: raw,
@@ -38,19 +43,57 @@ export default function ProductDetailPage() {
     };
   }, [allGroups, products, selectedProductId]);
 
+  const brands = useMemo(() => {
+    if (!currentGroup) return [];
+    return Array.from(
+      new Set((currentGroup.options || []).map((o) => o.brand || '').filter(Boolean))
+    );
+  }, [currentGroup]);
+
   useEffect(() => {
     setQty(1);
     if (!currentGroup) {
+      setSelectedBrand('');
       setSelectedOptionKey('');
       return;
     }
     const matchingOpt =
       currentGroup.options.find((o) => o.productId === selectedProductId) ||
       currentGroup.options[0];
+    setSelectedBrand(matchingOpt?.brand || brands[0] || '');
     setSelectedOptionKey(matchingOpt?.optionKey || '');
-  }, [selectedProductId, currentGroup]);
+  }, [selectedProductId, currentGroup, brands]);
 
-  if (!currentGroup) {
+  const visibleOptions = useMemo(() => {
+    if (!currentGroup) return [];
+    if (brands.length <= 1 || !selectedBrand) return currentGroup.options;
+    const filtered = currentGroup.options.filter(
+      (o) => (o.brand || 'Standard') === selectedBrand
+    );
+    return filtered.length > 0 ? filtered : currentGroup.options;
+  }, [currentGroup, brands.length, selectedBrand]);
+
+  const activeOption = useMemo(() => {
+    if (!currentGroup) return null;
+    return (
+      visibleOptions.find((o) => o.optionKey === selectedOptionKey) ||
+      visibleOptions[0] ||
+      currentGroup.options[0]
+    );
+  }, [currentGroup, visibleOptions, selectedOptionKey]);
+
+  const relatedGroups = useMemo(() => {
+    if (!currentGroup || !activeOption) return [];
+    const prod = activeOption.product;
+    const sameCategory = products.filter(
+      (p) => p.category === prod.category && p.id !== prod.id
+    );
+    return groupCatalogProducts(sameCategory)
+      .filter((g) => g.groupKey !== currentGroup.groupKey)
+      .slice(0, 4);
+  }, [products, currentGroup, activeOption]);
+
+  if (!currentGroup || !activeOption) {
     return (
       <section className="section">
         <div className="container">
@@ -72,24 +115,23 @@ export default function ProductDetailPage() {
     );
   }
 
-  const activeOption =
-    currentGroup.options.find((o) => o.optionKey === selectedOptionKey) ||
-    currentGroup.options[0];
   const product = activeOption.product;
+
+  const handleSelectBrand = (nextBrand) => {
+    setSelectedBrand(nextBrand);
+    const brandOpts = currentGroup.options.filter(
+      (o) => (o.brand || 'Standard') === nextBrand
+    );
+    // Keep same size if available in the newly clicked brand
+    const sameSize = brandOpts.find((o) => o.label === activeOption.label);
+    const nextOpt = sameSize || brandOpts[0];
+    if (nextOpt) setSelectedOptionKey(nextOpt.optionKey);
+  };
 
   const discountPct =
     activeOption.mrp > activeOption.price
       ? Math.round(((activeOption.mrp - activeOption.price) / activeOption.mrp) * 100)
       : 0;
-
-  const relatedGroups = useMemo(() => {
-    const sameCategory = products.filter(
-      (p) => p.category === product.category && p.id !== product.id
-    );
-    return groupCatalogProducts(sameCategory)
-      .filter((g) => g.groupKey !== currentGroup.groupKey)
-      .slice(0, 4);
-  }, [products, product.category, product.id, currentGroup.groupKey]);
 
   const handleBuyNow = () => {
     addToCart(activeOption.productId, qty, activeOption.variantId);
@@ -99,7 +141,7 @@ export default function ProductDetailPage() {
   const handleShareWhatsApp = () => {
     const shareUrl = window.location.href;
     const msg = [
-      `*${currentGroup.baseName}* (${activeOption.label})`,
+      `*${currentGroup.baseName}* (${activeOption.displayLabel || activeOption.label})`,
       `Price at DEWASI MART (Jojawar): *${formatINR(activeOption.price)}*${
         activeOption.mrp > activeOption.price ? ` (MRP ${formatINR(activeOption.mrp)})` : ''
       }`,
@@ -140,6 +182,9 @@ export default function ProductDetailPage() {
           <div className="detail-info">
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
               <span className="hero-tile-badge">{product.category}</span>
+              {activeOption.brand && (
+                <span className="status-pill status-ok">{activeOption.brand}</span>
+              )}
               <span style={{ fontSize: '0.8rem', color: 'var(--text-light)' }}>
                 SKU: {product.sku}
               </span>
@@ -147,16 +192,41 @@ export default function ProductDetailPage() {
 
             <h1>{currentGroup.baseName}</h1>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.95rem' }}>
-              Selected Pack: <strong>{activeOption.label}</strong>
+              Selected: <strong>{activeOption.displayLabel || activeOption.label}</strong>
             </p>
 
-            {currentGroup.options.length > 1 && (
+            {/* Brand Selector */}
+            {brands.length > 1 && (
               <div style={{ marginTop: '14px' }}>
                 <div style={{ fontSize: '0.82rem', fontWeight: 700, marginBottom: '8px' }}>
-                  Choose Pack Size ({currentGroup.options.length} Options):
+                  Select Brand ({brands.length} Brands Available):
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                  {currentGroup.options.map((opt) => {
+                  {brands.map((b) => {
+                    const isSelected = b === selectedBrand;
+                    return (
+                      <button
+                        key={b}
+                        type="button"
+                        className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-secondary'}`}
+                        onClick={() => handleSelectBrand(b)}
+                      >
+                        {b}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Pack / Size Selector Pills */}
+            {visibleOptions.length > 1 && (
+              <div style={{ marginTop: '14px' }}>
+                <div style={{ fontSize: '0.82rem', fontWeight: 700, marginBottom: '8px' }}>
+                  Choose Pack / Size ({visibleOptions.length} Options):
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                  {visibleOptions.map((opt) => {
                     const isSelected = opt.optionKey === activeOption.optionKey;
                     return (
                       <button

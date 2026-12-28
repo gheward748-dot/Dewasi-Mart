@@ -65,8 +65,9 @@ function buildCompactCatalog(products = []) {
       : [];
     if (variants.length > 0) {
       variants.forEach((v) => {
+        const brandTag = v.brand ? `${v.brand} ` : '';
         lines.push(
-          `[${p.id}|${v.id}] ${p.name} | Size: ${v.unit} | Cat: ${p.category} | Sell: ${v.price} | Cost: ${v.purchasePrice || p.purchasePrice || 0}`
+          `[${p.id}|${v.id}] ${p.name} | Size: ${brandTag}${v.unit} | Cat: ${p.category} | Sell: ${v.price} | Cost: ${v.purchasePrice || p.purchasePrice || 0}`
         );
       });
     } else {
@@ -76,6 +77,16 @@ function buildCompactCatalog(products = []) {
     }
   });
   return lines.join('\n');
+}
+
+function buildProductSummaryForMatching(products = []) {
+  return products
+    .slice(0, 1000)
+    .map(
+      (p) =>
+        `[${p.id}] ${p.name} | Cat: ${p.category}${p.subCategory ? ` (${p.subCategory})` : ''}`
+    )
+    .join('\n');
 }
 
 function extractJsonText(rawText = '') {
@@ -161,7 +172,7 @@ ${catalogText || '(Catalog is empty)'}
 TASK:
 1. Transcribe what the shopkeeper said.
 2. Extract every item and its quantity.
-3. Match each spoken item to the closest [productId|variantId] in the catalog above when possible. Use null if it is not in the catalog.
+3. Match each spoken item to the closest [productId|variantId] in the catalog above when possible (pay attention to brand names like Ashirvad, Astral, Prince, Supreme if mentioned). Use null if it is not in the catalog.
 4. If the shopkeeper explicitly spoke a rate/price (e.g. "500 wala" or "rate 120"), include "rate" as a number, otherwise null.
 
 Return ONLY valid JSON in this exact shape:
@@ -261,7 +272,7 @@ Available Categories for new items: ${catNames}
 TASK:
 1. Extract supplierName, invoiceNo, invoiceDate (YYYY-MM-DD if visible), totalBillAmount (final grand total on bill).
 2. Extract EVERY purchased item line from the bill table:
-   - Match to [productId|variantId] from catalog if it's the same item & size; otherwise null.
+   - Match to [productId|variantId] from catalog if it's the same item, brand & size; otherwise null.
    - Extract "unit" (size/pack like 20 Ltr, 4 Ltr, 1/2", 1 Piece, 1 Kg).
    - Extract "quantity" (number).
    - Extract "costPrice": effective landing purchase rate PER UNIT (after line discount and including GST if GST is charged on the bill, so quantity * costPrice equals the real per-item cost).
@@ -299,6 +310,63 @@ Return ONLY valid JSON:
       mimeType = compressed.mimeType;
     } else {
       throw new Error('Please upload a JPG, PNG, WEBP image or PDF bill.');
+    }
+
+    return callGemini(apiKey, [
+      { text: prompt },
+      { inline_data: { mime_type: mimeType, data: base64 } },
+    ]);
+  },
+
+  async parseBrandPriceListPdf({
+    apiKey,
+    file,
+    brandName,
+    subCategory = '',
+    sectionHint = '',
+    products = [],
+  }) {
+    const existingCatalog = buildProductSummaryForMatching(products);
+
+    const prompt = `You are a plumbing & hardware catalog specialist for "DEWASI MART".
+Read the attached Company Price List PDF / Image for brand "${brandName}"${
+      subCategory ? ` (target sub-category: "${subCategory}")` : ''
+    }${sectionHint ? `. Focus specifically on section: "${sectionHint}"` : ''}.
+
+EXISTING STORE PRODUCTS (reuse their exact productId whenever the PDF item is the same fitting/type so photos & details are shared across brands!):
+${existingCatalog || '(No existing products)'}
+
+TASK:
+1. Extract EVERY fitting / pipe size row with its MRP / List Price from the price list.
+2. Normalize the base fitting name WITHOUT the brand name and WITHOUT size (e.g. "CPVC Elbow 90°", "CPVC Brass Tee", "CPVC Coupler") so sizes like 1/2", 3/4", 1" share the same base fitting name!
+3. If that fitting already exists in EXISTING STORE PRODUCTS (even if it currently belongs to another brand like Ashirvad/Astral/Prince), put its exact "matchedProductId"! Otherwise set "matchedProductId": null.
+4. Normalize size nicely (e.g., 15mm -> 1/2", 20mm -> 3/4", 25mm -> 1", 32mm -> 1 1/4", 40mm -> 1 1/2", 50mm -> 2", or keep mm if standard).
+
+Return ONLY valid JSON:
+{
+  "detectedBrand": "${brandName}",
+  "items": [
+    {
+      "matchedProductId": "existing product id or null",
+      "fittingName": "CPVC Elbow 90°",
+      "unit": "3/4\\"",
+      "listPrice": 48
+    }
+  ]
+}`;
+
+    let base64 = '';
+    let mimeType = 'image/jpeg';
+
+    if (file.type === 'application/pdf') {
+      base64 = await blobToBase64(file);
+      mimeType = 'application/pdf';
+    } else if (file.type.startsWith('image/')) {
+      const compressed = await compressBillImage(file, 1800, 0.88);
+      base64 = compressed.base64;
+      mimeType = compressed.mimeType;
+    } else {
+      throw new Error('Please upload a PDF or image price list.');
     }
 
     return callGemini(apiKey, [

@@ -469,23 +469,23 @@ export function StoreProvider({ children }) {
             ? product.variants.find((v) => v.id === item.variantId) || null
             : null;
         const effectivePrice = variant ? Number(variant.price) : Number(product.price);
-        const effectiveUnit = variant ? variant.unit : product.unit;
+        const rawBrand = variant ? String(variant.brand || '').trim() : String(product.brand || '').trim();
+        const baseUnit = variant ? variant.unit : product.unit;
+        const effectiveUnit = rawBrand ? `${rawBrand} • ${baseUnit}` : baseUnit;
         const effectiveCost = variant
           ? Number(variant.purchasePrice || product.purchasePrice || 0)
           : Number(product.purchasePrice || 0);
         const effectiveStock = variant
           ? Number(variant.stock ?? product.stock ?? 0)
           : Number(product.stock ?? 0);
-        const resolvedProduct = variant
-          ? {
-              ...product,
-              price: effectivePrice,
-              mrp: Number(variant.mrp) || effectivePrice,
-              unit: effectiveUnit,
-              purchasePrice: effectiveCost,
-              stock: effectiveStock,
-            }
-          : product;
+        const resolvedProduct = {
+          ...product,
+          price: effectivePrice,
+          mrp: variant ? Number(variant.mrp) || effectivePrice : Number(product.mrp) || effectivePrice,
+          unit: effectiveUnit,
+          purchasePrice: effectiveCost,
+          stock: effectiveStock,
+        };
 
         return {
           ...item,
@@ -524,7 +524,9 @@ export function StoreProvider({ children }) {
     const stockVal = variant ? Number(variant.stock ?? product.stock ?? 0) : Number(product.stock ?? 0);
     const hasStockCap = stockVal > 0;
     const normVarId = variant ? variant.id : null;
-    const labelSuffix = variant ? ` (${variant.unit})` : '';
+    const labelSuffix = variant
+      ? ` (${variant.brand ? variant.brand + ' • ' : ''}${variant.unit})`
+      : '';
 
     setCart((prev) => {
       const existing = prev.find(
@@ -791,18 +793,27 @@ export function StoreProvider({ children }) {
   const savePricingRulesAdmin = async (rules) => {
     const saved = await dataService.savePricingRules(rules);
     setPricingRules(saved);
-    showToast('Plumbing discount rules saved!');
+    showToast('Brand discount rules saved!');
   };
 
   const applySubCategoryDiscountsAdmin = async (categoryName, subCategoryName, rule) => {
-    const matching = products.filter(
-      (p) =>
-        p.category === categoryName &&
-        p.subCategory === subCategoryName &&
-        (Number(p.mrp) > 0 ||
-          Number(p.listPrice) > 0 ||
-          (Array.isArray(p.variants) && p.variants.some((v) => Number(v.listPrice || v.mrp) > 0)))
-    );
+    const targetBrand = String(rule.brand || '').trim().toLowerCase();
+    const matching = products.filter((p) => {
+      if (p.category !== categoryName || p.subCategory !== subCategoryName) return false;
+      const hasList =
+        Number(p.mrp) > 0 ||
+        Number(p.listPrice) > 0 ||
+        (Array.isArray(p.variants) &&
+          p.variants.some((v) => Number(v.listPrice || v.mrp) > 0));
+      if (!hasList) return false;
+      if (!targetBrand) return true;
+      return (
+        String(p.brand || '').toLowerCase() === targetBrand ||
+        (Array.isArray(p.variants) &&
+          p.variants.some((v) => String(v.brand || '').toLowerCase() === targetBrand))
+      );
+    });
+
     if (matching.length === 0) {
       showToast('No items with List Price (MRP) found to recalculate.');
       return;
@@ -814,6 +825,9 @@ export function StoreProvider({ children }) {
 
       if (hasVariants) {
         updatedVariants = p.variants.map((v) => {
+          if (targetBrand && String(v.brand || '').toLowerCase() !== targetBrand) {
+            return v;
+          }
           const vBase = Number(v.listPrice || v.mrp || 0);
           if (vBase <= 0) return v;
           const vUseBasic = Boolean(v.listPrice) && Boolean(rule.isBasicPlusGst);
@@ -870,7 +884,11 @@ export function StoreProvider({ children }) {
     setProducts(updated);
     const snaps = await dataService.saveTodayInventorySnapshot(updated);
     setInventorySnapshots(snaps);
-    showToast(`Updated prices for ${updates.length} item(s) in ${subCategoryName}!`);
+    showToast(
+      `Updated prices for ${updates.length} item(s)${
+        rule.brand ? ` (${rule.brand})` : ''
+      } in ${subCategoryName}!`
+    );
   };
 
   const bulkAddProductsAdmin = async (newProducts) => {
@@ -878,7 +896,7 @@ export function StoreProvider({ children }) {
     setProducts(updated);
     const snaps = await dataService.saveTodayInventorySnapshot(updated);
     setInventorySnapshots(snaps);
-    showToast(`Added ${newProducts.length} plumbing item(s) to store!`);
+    showToast(`Saved ${newProducts.length} product(s) to store!`);
   };
 
   const bulkSetCategoryGstAdmin = async (categoryName, gstRate) => {

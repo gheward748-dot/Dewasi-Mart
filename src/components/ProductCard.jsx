@@ -8,13 +8,17 @@ export default function ProductCard({ product, group, onOpenOptions }) {
   const resolvedGroup = group || {
     groupKey: product.id,
     baseName: product.name,
+    brands: product.brand ? [product.brand] : [],
+    sizes: [product.unit],
     primaryProduct: product,
     options: [
       {
         optionKey: product.id,
         productId: product.id,
         variantId: null,
+        brand: product.brand || '',
         label: product.unit,
+        displayLabel: product.brand ? `${product.brand} • ${product.unit}` : product.unit,
         price: Number(product.price),
         mrp: Number(product.mrp) || Number(product.price),
         product,
@@ -22,8 +26,9 @@ export default function ProductCard({ product, group, onOpenOptions }) {
     ],
   };
 
-  const { baseName, primaryProduct, options } = resolvedGroup;
+  const { baseName, primaryProduct, options, brands = [], sizes = [] } = resolvedGroup;
   const hasMultipleOptions = options.length > 1;
+  const hasMultipleBrands = brands.length > 1;
   const singleOpt = options[0];
 
   const singleCartEntry = !hasMultipleOptions
@@ -64,12 +69,11 @@ export default function ProductCard({ product, group, onOpenOptions }) {
     }
   };
 
-  const optionPreviewText = hasMultipleOptions
-    ? options
-        .slice(0, 4)
-        .map((o) => o.label)
-        .join(' • ')
-    : singleOpt.label;
+  const optionPreviewText = hasMultipleBrands
+    ? `${brands.slice(0, 3).join(' • ')}${brands.length > 3 ? ` +${brands.length - 3}` : ''}`
+    : hasMultipleOptions
+    ? (sizes.length > 0 ? sizes : options.map((o) => o.label)).slice(0, 4).join(' • ')
+    : singleOpt.displayLabel || singleOpt.label;
 
   return (
     <article className="product-card">
@@ -111,7 +115,9 @@ export default function ProductCard({ product, group, onOpenOptions }) {
               onClick={handleOptionsClick}
             >
               {groupTotalInCart > 0
-                ? `${groupTotalInCart} in cart • ${options.length} Options`
+                ? `${groupTotalInCart} in cart • Options`
+                : hasMultipleBrands
+                ? `${brands.length} Brands • ${options.length} Options ▾`
                 : `${options.length} Options ▾`}
             </button>
           ) : singleCartEntry ? (

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { formatINR, useStore } from '../context/StoreContext';
 import { CloseIcon } from './Icons';
 import ProductArtwork from './ProductArtwork';
@@ -6,9 +6,30 @@ import ProductArtwork from './ProductArtwork';
 export default function ProductOptionsModal({ group, onClose }) {
   const { cart, addToCart, updateCartQty, navigate } = useStore();
 
+  const brands = useMemo(() => {
+    if (!group) return [];
+    const raw = Array.from(
+      new Set((group.options || []).map((o) => o.brand || '').filter(Boolean))
+    );
+    return raw;
+  }, [group]);
+
+  const hasBrands = brands.length > 0;
+  const [selectedBrand, setSelectedBrand] = useState(brands[0] || '');
+
+  useEffect(() => {
+    setSelectedBrand(brands[0] || '');
+  }, [group?.groupKey, brands]);
+
   if (!group) return null;
 
   const { baseName, primaryProduct, options } = group;
+
+  const visibleOptions = useMemo(() => {
+    if (!hasBrands || !selectedBrand) return options;
+    const filtered = options.filter((o) => (o.brand || 'Standard') === selectedBrand);
+    return filtered.length > 0 ? filtered : options;
+  }, [options, hasBrands, selectedBrand]);
 
   const getCartQty = (opt) => {
     const entry = cart.find(
@@ -17,6 +38,12 @@ export default function ProductOptionsModal({ group, onClose }) {
         (i.variantId || null) === (opt.variantId || null)
     );
     return entry ? entry.quantity : 0;
+  };
+
+  const getBrandCartCount = (brandName) => {
+    return options
+      .filter((o) => (o.brand || 'Standard') === brandName)
+      .reduce((sum, o) => sum + getCartQty(o), 0);
   };
 
   return (
@@ -58,7 +85,9 @@ export default function ProductOptionsModal({ group, onClose }) {
             <div style={{ minWidth: 0 }}>
               <h3 style={{ fontSize: '1rem', lineHeight: 1.25 }}>{baseName}</h3>
               <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                Select pack size ({options.length} options)
+                {brands.length > 1
+                  ? `Select brand & size (${brands.length} brands)`
+                  : `Select pack size (${options.length} options)`}
               </span>
             </div>
           </div>
@@ -73,8 +102,35 @@ export default function ProductOptionsModal({ group, onClose }) {
           </button>
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: '55vh', overflowY: 'auto' }}>
-          {options.map((opt) => {
+        {/* Clickable Brand Selector */}
+        {brands.length > 1 && (
+          <div style={{ marginBottom: '12px' }}>
+            <div style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-muted)', marginBottom: '6px' }}>
+              SELECT BRAND:
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+              {brands.map((b) => {
+                const isSelected = b === selectedBrand;
+                const bCount = getBrandCartCount(b);
+                return (
+                  <button
+                    key={b}
+                    type="button"
+                    className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-secondary'}`}
+                    style={{ fontSize: '0.8rem', padding: '6px 11px' }}
+                    onClick={() => setSelectedBrand(b)}
+                  >
+                    {b}
+                    {bCount > 0 ? ` (${bCount})` : ''}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: '50vh', overflowY: 'auto' }}>
+          {visibleOptions.map((opt) => {
             const qty = getCartQty(opt);
             const savePct =
               opt.mrp > opt.price
@@ -101,6 +157,11 @@ export default function ProductOptionsModal({ group, onClose }) {
                     <strong style={{ fontSize: '0.96rem', color: 'var(--text)' }}>
                       {opt.label}
                     </strong>
+                    {opt.brand && brands.length === 1 && (
+                      <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 600 }}>
+                        ({opt.brand})
+                      </span>
+                    )}
                     {savePct > 0 && (
                       <span
                         style={{

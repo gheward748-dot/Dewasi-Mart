@@ -226,6 +226,7 @@ export default function AdminDashboard() {
   const [prodSort, setProdSort] = useState('name-asc');
   const [stockFilter, setStockFilter] = useState('all');
   const [customStockInputs, setCustomStockInputs] = useState({});
+  const [variantQuickBrand, setVariantQuickBrand] = useState('');
 
   const [orderSearch, setOrderSearch] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState('All');
@@ -290,8 +291,18 @@ export default function AdminDashboard() {
     const todayRevenue = todayOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
 
     const totalUdhaar = activeOrders.reduce((sum, o) => {
-      if (o.paidAmount === undefined || o.paidAmount === null || o.paidAmount === '') return sum;
-      const raw = Math.max(0, Number(o.total) - Number(o.paidAmount) - Number(o.returnCreditApplied || 0));
+      const hasPaidField =
+        o.paidAmount !== undefined && o.paidAmount !== null && o.paidAmount !== '';
+      const isKhataBill =
+        hasPaidField ||
+        o.paymentMethod === 'Udhaar / Credit' ||
+        o.paymentMethod === 'Payment Pending' ||
+        o.source === 'Shop Counter' ||
+        Number(o.returnCreditApplied || 0) > 0 ||
+        (o.paymentHistory && o.paymentHistory.length > 0);
+      if (!isKhataBill) return sum;
+      const paidVal = hasPaidField ? Math.max(0, Number(o.paidAmount) || 0) : 0;
+      const raw = Math.max(0, Number(o.total) - paidVal - Number(o.returnCreditApplied || 0));
       return sum + (raw < 0.5 ? 0 : Math.round(raw));
     }, 0);
 
@@ -321,7 +332,7 @@ export default function AdminDashboard() {
           if (stk <= 10) {
             rows.push({
               name: p.name,
-              unit: v.unit,
+              unit: v.brand ? `${v.brand} • ${v.unit}` : v.unit,
               category: p.category,
               stock: stk,
               cost: Number(v.purchasePrice || p.purchasePrice || 0),
@@ -361,7 +372,11 @@ export default function AdminDashboard() {
       const catMatch = prodCategory === 'All' || p.category === prodCategory;
       const variantMatch =
         Array.isArray(p.variants) &&
-        p.variants.some((v) => (v.unit || '').toLowerCase().includes(q));
+        p.variants.some(
+          (v) =>
+            (v.unit || '').toLowerCase().includes(q) ||
+            (v.brand || '').toLowerCase().includes(q)
+        );
       const queryMatch =
         !q ||
         p.name.toLowerCase().includes(q) ||
@@ -407,10 +422,18 @@ export default function AdminDashboard() {
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
     return adminOrders.filter((o) => {
-      const rawDue =
-        o.paidAmount !== undefined && o.paidAmount !== null && o.paidAmount !== ''
-          ? Math.max(0, Number(o.total) - Number(o.paidAmount) - Number(o.returnCreditApplied || 0))
-          : 0;
+      const hasPaidField =
+        o.paidAmount !== undefined && o.paidAmount !== null && o.paidAmount !== '';
+      const isKhata =
+        hasPaidField ||
+        o.paymentMethod === 'Udhaar / Credit' ||
+        o.paymentMethod === 'Payment Pending' ||
+        o.source === 'Shop Counter' ||
+        Number(o.returnCreditApplied || 0) > 0;
+      const paidVal = hasPaidField ? Math.max(0, Number(o.paidAmount) || 0) : 0;
+      const rawDue = isKhata
+        ? Math.max(0, Number(o.total) - paidVal - Number(o.returnCreditApplied || 0))
+        : 0;
       const balanceDue = rawDue < 0.5 ? 0 : Math.round(rawDue);
       const statusMatch =
         orderStatusFilter === 'All' ||
@@ -479,6 +502,7 @@ export default function AdminDashboard() {
   const handleOpenNew = () => {
     setFormError('');
     setIsNewProduct(true);
+    setVariantQuickBrand('');
     const defaultCat = categoriesList[0]?.name || CATEGORIES[0].name;
     const defaultSubs = subCategoriesList.filter((s) => s.parentCategory === defaultCat);
     const defaultSub = defaultSubs[0]?.name || '';
@@ -498,6 +522,7 @@ export default function AdminDashboard() {
   const handleCloneProduct = (product) => {
     setFormError('');
     setIsNewProduct(true);
+    setVariantQuickBrand('');
     const catSubs = subCategoriesList.filter((s) => s.parentCategory === product.category);
     const fallbackSub =
       product.category === 'Paints'
@@ -533,6 +558,7 @@ export default function AdminDashboard() {
       variants: Array.isArray(product.variants)
         ? product.variants.map((v, idx) => ({
             id: `var-${Date.now()}-${idx}`,
+            brand: v.brand || '',
             unit: v.unit || '',
             listPrice: v.listPrice ? String(v.listPrice) : '',
             purchasePrice: v.purchasePrice ? String(v.purchasePrice) : '',
@@ -624,6 +650,7 @@ export default function AdminDashboard() {
   const handleOpenEdit = (product) => {
     setFormError('');
     setIsNewProduct(false);
+    setVariantQuickBrand('');
     const catSubs = subCategoriesList.filter((s) => s.parentCategory === product.category);
     const fallbackSub =
       product.category === 'Paints'
@@ -661,6 +688,7 @@ export default function AdminDashboard() {
       variants: Array.isArray(product.variants)
         ? product.variants.map((v) => ({
             id: v.id || `var-${Date.now()}-${Math.random()}`,
+            brand: v.brand || '',
             unit: v.unit || '',
             listPrice: v.listPrice ? String(v.listPrice) : '',
             purchasePrice: v.purchasePrice ? String(v.purchasePrice) : '',
@@ -709,29 +737,37 @@ export default function AdminDashboard() {
       updated.variants = nextForm.variants.map((v) => {
         const vList = Number(v.listPrice);
         if (vList <= 0) return v;
+        const brandRule =
+          (v.brand && pricingRules?.[getRuleKey(nextForm.category, nextForm.subCategory, v.brand)]) ||
+          rule;
+        const pDisc = brandRule?.purchaseDiscPct ?? nextForm.purchaseDiscPct;
+        const sDisc = brandRule?.sellingDiscPct ?? nextForm.sellingDiscPct;
+        const vBasic = Boolean(brandRule?.isBasicPlusGst ?? isBasic);
+        const vGst = Number(brandRule?.gstPct ?? gstPct);
+
         return {
           ...v,
-          mrp: String(isBasic ? Math.round(vList * (1 + gstPct / 100)) : Math.round(vList)),
-          ...(nextForm.purchaseDiscPct !== ''
+          mrp: String(vBasic ? Math.round(vList * (1 + vGst / 100)) : Math.round(vList)),
+          ...(pDisc !== ''
             ? {
                 purchasePrice: String(
                   calcPriceFromList({
                     listPrice: vList,
-                    discPct: nextForm.purchaseDiscPct,
-                    isBasicPlusGst: isBasic,
-                    gstPct,
+                    discPct: pDisc,
+                    isBasicPlusGst: vBasic,
+                    gstPct: vGst,
                   })
                 ),
               }
             : {}),
-          ...(nextForm.sellingDiscPct !== ''
+          ...(sDisc !== ''
             ? {
                 price: String(
                   calcPriceFromList({
                     listPrice: vList,
-                    discPct: nextForm.sellingDiscPct,
-                    isBasicPlusGst: isBasic,
-                    gstPct,
+                    discPct: sDisc,
+                    isBasicPlusGst: vBasic,
+                    gstPct: vGst,
                   })
                 ),
               }
@@ -749,6 +785,7 @@ export default function AdminDashboard() {
         ...(prev.variants || []),
         {
           id: `var-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          brand: variantQuickBrand.trim(),
           unit: unitLabel,
           listPrice: '',
           purchasePrice: '',
@@ -763,11 +800,15 @@ export default function AdminDashboard() {
   const handleApplyPaintPackPreset = () => {
     setEditingForm((prev) => {
       const existing = prev.variants || [];
-      const existingUnits = new Set(existing.map((v) => v.unit.trim().toLowerCase()));
+      const bClean = variantQuickBrand.trim();
+      const existingKeys = new Set(
+        existing.map((v) => `${(v.brand || '').trim().toLowerCase()}::${v.unit.trim().toLowerCase()}`)
+      );
       const additions = ['20 Ltr', '10 Ltr', '4 Ltr', '1 Ltr']
-        .filter((u) => !existingUnits.has(u.toLowerCase()))
+        .filter((u) => !existingKeys.has(`${bClean.toLowerCase()}::${u.toLowerCase()}`))
         .map((u, idx) => ({
           id: `var-${Date.now()}-${idx}`,
+          brand: bClean,
           unit: u,
           listPrice: '',
           purchasePrice: '',
@@ -782,11 +823,15 @@ export default function AdminDashboard() {
   const handleApplyPlumbingSizePreset = () => {
     setEditingForm((prev) => {
       const existing = prev.variants || [];
-      const existingUnits = new Set(existing.map((v) => v.unit.trim().toLowerCase()));
+      const bClean = variantQuickBrand.trim();
+      const existingKeys = new Set(
+        existing.map((v) => `${(v.brand || '').trim().toLowerCase()}::${v.unit.trim().toLowerCase()}`)
+      );
       const additions = ['1/2"', '3/4"', '1"', '1 1/4"', '1 1/2"', '2"']
-        .filter((u) => !existingUnits.has(u.toLowerCase()))
+        .filter((u) => !existingKeys.has(`${bClean.toLowerCase()}::${u.toLowerCase()}`))
         .map((u, idx) => ({
           id: `var-${Date.now()}-${idx}`,
+          brand: bClean,
           unit: u,
           listPrice: '',
           purchasePrice: '',
@@ -800,36 +845,44 @@ export default function AdminDashboard() {
 
   const handleUpdateVariantRow = (idx, field, val) => {
     setEditingForm((prev) => {
-      const rule = pricingRules?.[getRuleKey(prev.category, prev.subCategory)];
-      const isBasic = Boolean(rule?.isBasicPlusGst);
-      const gstPct = Number(rule?.gstPct || 18);
+      const baseRule = pricingRules?.[getRuleKey(prev.category, prev.subCategory)];
 
       return {
         ...prev,
         variants: (prev.variants || []).map((v, i) => {
           if (i !== idx) return v;
           const nextRow = { ...v, [field]: val };
-          if (field === 'listPrice') {
-            const vList = Number(val);
+          const activeBrand = field === 'brand' ? val : v.brand;
+          const brandRule =
+            (activeBrand &&
+              pricingRules?.[getRuleKey(prev.category, prev.subCategory, activeBrand)]) ||
+            baseRule;
+          const isBasic = Boolean(brandRule?.isBasicPlusGst);
+          const gstPct = Number(brandRule?.gstPct || 18);
+          const pDisc = brandRule?.purchaseDiscPct ?? prev.purchaseDiscPct;
+          const sDisc = brandRule?.sellingDiscPct ?? prev.sellingDiscPct;
+
+          if (field === 'listPrice' || (field === 'brand' && Number(nextRow.listPrice) > 0)) {
+            const vList = Number(nextRow.listPrice);
             if (vList > 0) {
               nextRow.mrp = String(
                 isBasic ? Math.round(vList * (1 + gstPct / 100)) : Math.round(vList)
               );
-              if (prev.purchaseDiscPct !== '') {
+              if (pDisc !== '') {
                 nextRow.purchasePrice = String(
                   calcPriceFromList({
                     listPrice: vList,
-                    discPct: prev.purchaseDiscPct,
+                    discPct: pDisc,
                     isBasicPlusGst: isBasic,
                     gstPct,
                   })
                 );
               }
-              if (prev.sellingDiscPct !== '') {
+              if (sDisc !== '') {
                 nextRow.price = String(
                   calcPriceFromList({
                     listPrice: vList,
-                    discPct: prev.sellingDiscPct,
+                    discPct: sDisc,
                     isBasicPlusGst: isBasic,
                     gstPct,
                   })
@@ -890,6 +943,7 @@ export default function AdminDashboard() {
       const vStock = Math.max(0, Number(v.stock) || 0);
       cleanVariants.push({
         id: v.id || `var-${Date.now()}-${cleanVariants.length}`,
+        brand: (v.brand || '').trim(),
         unit: v.unit.trim(),
         listPrice: v.listPrice ? Number(v.listPrice) : null,
         price: vPrice,
@@ -1075,7 +1129,7 @@ export default function AdminDashboard() {
     }
     downloadCsv(
       'dewasi-mart-reorder-list.csv',
-      ['Item Name', 'Size / Pack', 'Category', 'Current Stock', 'Last Cost (INR)'],
+      ['Item Name', 'Brand / Size', 'Category', 'Current Stock', 'Last Cost (INR)'],
       reorderRows.map((r) => [r.name, r.unit, r.category, r.stock, r.cost])
     );
     showToast(`Downloaded Reorder CSV (${reorderRows.length} items)`);
@@ -1238,9 +1292,9 @@ export default function AdminDashboard() {
 
   const TAB_TITLES = {
     orders: { title: 'Orders & Billing', sub: 'Manage online orders, counter bills, split payments & PDFs' },
-    khata: { title: 'Khata Book (Debtors & Creditors)', sub: 'Track customer receivables, supplier payables, split payments & party ledgers' },
-    products: { title: 'Product Catalog', sub: 'Manage items, plumbing discount rules, pack options & photos' },
-    inventory: { title: 'Inventory & Stock Value', sub: 'Track stock levels per size, reorder alerts & 1-click stock valuation' },
+    khata: { title: 'Khata Book (Debtors & Creditors)', sub: 'Track customer receivables, supplier payables, notes, photos & party ledgers' },
+    products: { title: 'Product Catalog', sub: 'Manage multi-brand items, brand discount rules, PDF imports & photos' },
+    inventory: { title: 'Inventory & Stock Value', sub: 'Track stock levels per brand/size, reorder alerts & 1-click valuation' },
     cashbook: { title: 'Cash Book, Purchases & Returns', sub: 'Track Today Galla, Cash Drawer, UPI Bank, AI bill scan & returns' },
     reports: { title: 'Reports & Balance Sheet', sub: 'GMROI Insights, Trading P&L, Balance Sheet & CA PDF Export' },
     karigar: { title: 'Karigar Loyalty (Dewasi ID)', sub: 'Approve Dewasi IDs, track total earned points, gift targets & payouts' },
@@ -1496,7 +1550,7 @@ export default function AdminDashboard() {
             className="suite-nav-btn"
             onClick={() => setShowPlumbingPricing(true)}
           >
-            <span>11. Plumbing Discounts</span>
+            <span>11. Plumbing Brands &amp; PDF</span>
           </button>
 
           <button
@@ -1631,7 +1685,7 @@ export default function AdminDashboard() {
                 onError={(msg) => showToast(msg)}
               />
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowPlumbingPricing(true)}>
-                Plumbing Discounts
+                Plumbing Brands &amp; PDF
               </button>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowCatMedia(true)}>
                 Category Images
@@ -1852,7 +1906,7 @@ export default function AdminDashboard() {
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' }}>
                     <strong style={{ fontSize: '0.84rem', color: 'var(--green-dark)' }}>
-                      Optional: Auto-Calculate from Company List Price (Works on Single Item &amp; All Size Options Below)
+                      Optional: Auto-Calculate from Company List Price (Auto-uses Brand Discount if Brand is entered below)
                     </strong>
                     <button
                       type="button"
@@ -1860,7 +1914,7 @@ export default function AdminDashboard() {
                       style={{ fontSize: '0.74rem', padding: '3px 8px' }}
                       onClick={() => setShowPlumbingPricing(true)}
                     >
-                      Edit Sub-Category Discounts
+                      Edit Brand Discounts
                     </button>
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px' }}>
@@ -1917,6 +1971,7 @@ export default function AdminDashboard() {
                   </div>
                 </div>
 
+                {/* Multi-Brand & Multi-Size Options Editor */}
                 <div
                   className="form-field full"
                   style={{
@@ -1938,44 +1993,51 @@ export default function AdminDashboard() {
                   >
                     <div>
                       <strong style={{ fontSize: '0.88rem' }}>
-                        Different Sizes / Pack Options (1 Product &rarr; Multiple Sizes like 1/2&quot;, 3/4&quot;, 1&quot;, 1 1/4&quot;)
+                        Brands &amp; Sizes (Share 1 Photo &amp; Description Across Multiple Brands!)
                       </strong>
                       <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                        Just type <strong>List ₹</strong> &amp; <strong>Stock</strong> on each size row!
+                        Pick or type a Brand (e.g. Ashirvad, Astral, Prince) and add its sizes &amp; List ₹!
                       </div>
                     </div>
-                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      <input
+                        className="input-control"
+                        style={{ width: '130px', padding: '5px 8px', fontSize: '0.8rem' }}
+                        placeholder="Brand (optional)"
+                        value={variantQuickBrand}
+                        onChange={(e) => setVariantQuickBrand(e.target.value)}
+                      />
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
                         onClick={handleApplyPlumbingSizePreset}
                       >
-                        + Quick: 1/2&quot; to 2&quot;
+                        + 1/2&quot; to 2&quot;
                       </button>
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
                         onClick={handleApplyPaintPackPreset}
                       >
-                        + Quick: 20L / 10L / 4L / 1L
+                        + 20L / 10L / 4L / 1L
                       </button>
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
                         onClick={() => handleAddVariantRow('')}
                       >
-                        + Add Size
+                        + Add Row
                       </button>
                     </div>
                   </div>
 
                   {(editingForm.variants || []).length > 0 && (
                     <div style={{ overflowX: 'auto', marginTop: '8px' }}>
-                      <div style={{ minWidth: '640px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      <div style={{ minWidth: '730px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
                         <div
                           style={{
                             display: 'grid',
-                            gridTemplateColumns: '1fr 0.9fr 0.9fr 0.9fr 0.9fr 0.7fr auto',
+                            gridTemplateColumns: '1fr 0.9fr 0.8fr 0.8fr 0.8fr 0.8fr 0.65fr auto',
                             gap: '6px',
                             fontSize: '0.72rem',
                             fontWeight: 700,
@@ -1983,6 +2045,7 @@ export default function AdminDashboard() {
                             padding: '0 2px',
                           }}
                         >
+                          <span>Brand (Optional)</span>
                           <span>Size / Pack *</span>
                           <span>List ₹</span>
                           <span>Cost ₹</span>
@@ -1997,11 +2060,18 @@ export default function AdminDashboard() {
                             key={v.id || idx}
                             style={{
                               display: 'grid',
-                              gridTemplateColumns: '1fr 0.9fr 0.9fr 0.9fr 0.9fr 0.7fr auto',
+                              gridTemplateColumns: '1fr 0.9fr 0.8fr 0.8fr 0.8fr 0.8fr 0.65fr auto',
                               gap: '6px',
                               alignItems: 'center',
                             }}
                           >
+                            <input
+                              className="input-control"
+                              style={{ padding: '6px 8px', fontSize: '0.82rem' }}
+                              placeholder="e.g. Astral"
+                              value={v.brand || ''}
+                              onChange={(e) => handleUpdateVariantRow(idx, 'brand', e.target.value)}
+                            />
                             <input
                               className="input-control"
                               style={{ padding: '6px 8px', fontSize: '0.82rem', fontWeight: 600 }}
@@ -2263,7 +2333,7 @@ export default function AdminDashboard() {
                 type="text"
                 className="input-control"
                 style={{ flex: '1 1 240px' }}
-                placeholder="Search item by name, SKU, or size..."
+                placeholder="Search item by name, brand, SKU, or size..."
                 value={prodSearch}
                 onChange={(e) => setProdSearch(e.target.value)}
               />
@@ -2360,6 +2430,9 @@ export default function AdminDashboard() {
                 <tbody>
                   {filteredProducts.map((p) => {
                     const sm = getProductStockMetrics(p);
+                    const brandSet = Array.from(
+                      new Set(sm.variants.map((v) => v.brand).filter(Boolean))
+                    );
                     return (
                       <tr key={p.id}>
                         <td>
@@ -2382,7 +2455,8 @@ export default function AdminDashboard() {
                           <strong>{p.name}</strong>
                           <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
                             {p.unit}
-                            {sm.hasVariants ? ` • ${sm.variants.length} size options` : ''}
+                            {brandSet.length > 0 ? ` • Brands: ${brandSet.join(', ')}` : ''}
+                            {sm.hasVariants ? ` • ${sm.variants.length} options` : ''}
                             {p.gstRate !== undefined && p.gstRate !== null
                               ? ` • ${p.gstRate}% GST`
                               : ''}
@@ -2459,7 +2533,7 @@ export default function AdminDashboard() {
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Product &amp; Size</th>
+                    <th>Product &amp; Brand / Size</th>
                     <th>Category</th>
                     <th>Stock Value (Cost)</th>
                     <th>Current Stock</th>
@@ -2478,7 +2552,7 @@ export default function AdminDashboard() {
                           <td>
                             <strong>{p.name}</strong>
                             <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                              {p.sku} &bull; {sm.hasVariants ? `${sm.variants.length} sub-sizes` : p.unit}
+                              {p.sku} &bull; {sm.hasVariants ? `${sm.variants.length} brand/size options` : p.unit}
                             </div>
                           </td>
                           <td>{p.category}</td>
@@ -2558,14 +2632,14 @@ export default function AdminDashboard() {
                               <tr key={inputKey}>
                                 <td style={{ paddingLeft: '28px' }}>
                                   <strong style={{ color: 'var(--green-dark)' }}>
-                                    &lfloor; {v.unit}
+                                    &lfloor; {v.brand ? `${v.brand} • ` : ''}{v.unit}
                                   </strong>
                                   <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
                                     Sell: {formatINR(v.price)}
                                   </div>
                                 </td>
                                 <td style={{ fontSize: '0.76rem', color: 'var(--text-light)' }}>
-                                  Size Option
+                                  {v.brand || 'Size Option'}
                                 </td>
                                 <td>
                                   <strong>{formatINR(vQty * vCost)}</strong>
@@ -2699,8 +2773,15 @@ export default function AdminDashboard() {
                     {filteredOrders.map((o) => {
                       const hasPaidInfo =
                         o.paidAmount !== undefined && o.paidAmount !== null && o.paidAmount !== '';
-                      const rawDue = hasPaidInfo
-                        ? Math.max(0, Number(o.total) - Number(o.paidAmount) - Number(o.returnCreditApplied || 0))
+                      const isKhata =
+                        hasPaidInfo ||
+                        o.paymentMethod === 'Udhaar / Credit' ||
+                        o.paymentMethod === 'Payment Pending' ||
+                        o.source === 'Shop Counter' ||
+                        Number(o.returnCreditApplied || 0) > 0;
+                      const paidVal = hasPaidInfo ? Math.max(0, Number(o.paidAmount) || 0) : 0;
+                      const rawDue = isKhata
+                        ? Math.max(0, Number(o.total) - paidVal - Number(o.returnCreditApplied || 0))
                         : 0;
                       const balanceDue = rawDue < 0.5 ? 0 : Math.round(rawDue);
                       return (
@@ -2821,6 +2902,9 @@ export default function AdminDashboard() {
             onRecordPayments={recordKhataPaymentsAdmin}
             onRecordSupplierPayments={recordSupplierPaymentsAdmin}
             onCreatePurchase={createPurchaseAdmin}
+            onDeletePurchase={(id) =>
+              requireOwnerAuth('Delete Supplier Ledger Entry', () => deletePurchaseAdmin(id))
+            }
             onOpenBill={(id) => setActiveBillOrderId(id)}
             onOpenQr={(amount, note) => setQrModalData({ amount, note })}
             showToast={showToast}
@@ -2946,6 +3030,8 @@ export default function AdminDashboard() {
           subCategoriesList={subCategoriesList}
           products={products}
           pricingRules={pricingRules}
+          aiSettings={aiSettings}
+          onOpenAiSettings={() => setShowAiSettings(true)}
           onCreatePlumbingSubCategories={createPlumbingSubCategoriesAdmin}
           onSavePricingRules={savePricingRulesAdmin}
           onApplyDiscountsToSubCategory={applySubCategoryDiscountsAdmin}
