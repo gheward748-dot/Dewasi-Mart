@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { CloseIcon } from './Icons';
 
-function compressCategoryThumb(file, maxSize = 240, quality = 0.7) {
+function compressCategoryThumb(file, maxSize = 240, quality = 0.72) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Could not read the selected image file.'));
@@ -37,17 +37,25 @@ function compressCategoryThumb(file, maxSize = 240, quality = 0.7) {
 export default function CategoryMediaModal({
   categoriesList = [],
   subCategoriesList = [],
+  subSubCategoriesList = [],
   products = [],
   onSave,
   onClose,
   showToast,
 }) {
-  const [tab, setTab] = useState('main'); // 'main' | 'sub'
+  const [tab, setTab] = useState('main'); // 'main' | 'sub' | 'subsub'
   const [cats, setCats] = useState(() =>
     categoriesList.map((c) => ({ ...c, originalName: c.name }))
   );
   const [subs, setSubs] = useState(() =>
     subCategoriesList.map((s) => ({ ...s, originalName: s.name }))
+  );
+  const [subSubs, setSubSubs] = useState(() =>
+    subSubCategoriesList.map((ss) => ({
+      ...ss,
+      parentSubCategory: ss.parentSubCategory || 'All',
+      originalName: ss.name,
+    }))
   );
 
   const [newCatName, setNewCatName] = useState('');
@@ -56,6 +64,12 @@ export default function CategoryMediaModal({
   );
   const [newSubName, setNewSubName] = useState('');
   const [newSubLabel, setNewSubLabel] = useState('');
+
+  const [subSubParentCat, setSubSubParentCat] = useState(
+    categoriesList[0]?.name || 'Paints'
+  );
+  const [subSubParentSub, setSubSubParentSub] = useState('All');
+  const [newSubSubName, setNewSubSubName] = useState('');
 
   const [saving, setSaving] = useState(false);
 
@@ -78,9 +92,8 @@ export default function CategoryMediaModal({
         originalName: '',
       },
     ]);
-    if (!selectedParent) {
-      setSelectedParent(clean);
-    }
+    if (!selectedParent) setSelectedParent(clean);
+    if (!subSubParentCat) setSubSubParentCat(clean);
     setNewCatName('');
   };
 
@@ -96,9 +109,13 @@ export default function CategoryMediaModal({
           s.parentCategory === prevName ? { ...s, parentCategory: nextName } : s
         )
       );
-      if (selectedParent === prevName) {
-        setSelectedParent(nextName);
-      }
+      setSubSubs((prev) =>
+        prev.map((ss) =>
+          ss.parentCategory === prevName ? { ...ss, parentCategory: nextName } : ss
+        )
+      );
+      if (selectedParent === prevName) setSelectedParent(nextName);
+      if (subSubParentCat === prevName) setSubSubParentCat(nextName);
     }
   };
 
@@ -123,8 +140,17 @@ export default function CategoryMediaModal({
         (s) => s.parentCategory !== cat.name && s.parentCategory !== cat.originalName
       )
     );
+    setSubSubs((prev) =>
+      prev.filter(
+        (ss) => ss.parentCategory !== cat.name && ss.parentCategory !== cat.originalName
+      )
+    );
     if (selectedParent === cat.name || selectedParent === cat.originalName) {
       setSelectedParent(remainingCats[0]?.name || '');
+    }
+    if (subSubParentCat === cat.name || subSubParentCat === cat.originalName) {
+      setSubSubParentCat(remainingCats[0]?.name || '');
+      setSubSubParentSub('All');
     }
   };
 
@@ -167,6 +193,63 @@ export default function CategoryMediaModal({
   const handleDeleteSubCategory = (sub) => {
     if (!window.confirm(`Delete sub-category "${sub.label || sub.name}"?`)) return;
     setSubs((prev) => prev.filter((s) => s.id !== sub.id));
+    setSubSubs((prev) =>
+      prev.filter(
+        (ss) =>
+          !(
+            ss.parentCategory === sub.parentCategory &&
+            (ss.parentSubCategory === sub.name || ss.parentSubCategory === sub.originalName)
+          )
+      )
+    );
+  };
+
+  const activeSubSubParentCat = cats.some((c) => c.name === subSubParentCat)
+    ? subSubParentCat
+    : cats[0]?.name || '';
+  const subOptionsForSubSub = subs.filter(
+    (s) => s.parentCategory === activeSubSubParentCat
+  );
+
+  const handleAddSubSubCategory = () => {
+    if (!activeSubSubParentCat) {
+      showToast('Select a main category first.');
+      return;
+    }
+    const cleanName = newSubSubName.trim();
+    if (!cleanName) {
+      showToast('Enter a Sub-Sub-Category or Company name (e.g. King, Astral).');
+      return;
+    }
+    if (
+      subSubs.some(
+        (ss) =>
+          ss.parentCategory === activeSubSubParentCat &&
+          (ss.parentSubCategory || 'All') === subSubParentSub &&
+          ss.name.toLowerCase() === cleanName.toLowerCase()
+      )
+    ) {
+      showToast(`"${cleanName}" already exists here.`);
+      return;
+    }
+    setSubSubs((prev) => [
+      ...prev,
+      {
+        id: `subsub-${Date.now()}`,
+        name: cleanName,
+        label: cleanName,
+        parentCategory: activeSubSubParentCat,
+        parentSubCategory: subSubParentSub || 'All',
+        imageUrl: '',
+        originalName: '',
+      },
+    ]);
+    setNewSubSubName('');
+  };
+
+  const handleDeleteSubSubCategory = (ss) => {
+    if (!window.confirm(`Delete "${ss.name}"?`)) return;
+    setSubSubs((prev) => prev.filter((x) => x.id !== ss.id));
   };
 
   const handleUpload = async (type, id, e) => {
@@ -180,8 +263,10 @@ export default function CategoryMediaModal({
       const dataUrl = await compressCategoryThumb(file);
       if (type === 'main') {
         setCats((prev) => prev.map((c) => (c.id === id ? { ...c, imageUrl: dataUrl } : c)));
-      } else {
+      } else if (type === 'sub') {
         setSubs((prev) => prev.map((s) => (s.id === id ? { ...s, imageUrl: dataUrl } : s)));
+      } else {
+        setSubSubs((prev) => prev.map((ss) => (ss.id === id ? { ...ss, imageUrl: dataUrl } : ss)));
       }
     } catch (err) {
       showToast(err.message || 'Could not process image.');
@@ -197,8 +282,9 @@ export default function CategoryMediaModal({
     }
     const invalidCat = cats.some((c) => !c.name.trim());
     const invalidSub = subs.some((s) => !s.name.trim());
-    if (invalidCat || invalidSub) {
-      showToast('Category and sub-category names cannot be empty.');
+    const invalidSubSub = subSubs.some((ss) => !ss.name.trim());
+    if (invalidCat || invalidSub || invalidSubSub) {
+      showToast('Category, sub-category, and sub-sub-category names cannot be empty.');
       return;
     }
 
@@ -232,13 +318,38 @@ export default function CategoryMediaModal({
       };
     });
 
+    const subSubCategoryRenames = [];
+    const cleanSubSubs = subSubs.map((ss) => {
+      const trimmedName = ss.name.trim();
+      const finalParentCat = String(ss.parentCategory || '').trim();
+      const finalParentSub = String(ss.parentSubCategory || 'All').trim();
+      if (ss.originalName && ss.originalName !== trimmedName) {
+        subSubCategoryRenames.push({
+          parentCategory: finalParentCat,
+          parentSubCategory: finalParentSub,
+          oldName: ss.originalName,
+          newName: trimmedName,
+        });
+      }
+      return {
+        id: ss.id,
+        name: trimmedName,
+        label: trimmedName,
+        parentCategory: finalParentCat,
+        parentSubCategory: finalParentSub,
+        imageUrl: ss.imageUrl || '',
+      };
+    });
+
     setSaving(true);
     try {
       await onSave({
         categoryList: cleanCats,
         subCategoryList: cleanSubs,
+        subSubCategoryList: cleanSubSubs,
         categoryRenames,
         subCategoryRenames,
+        subSubCategoryRenames,
       });
       onClose();
     } catch (err) {
@@ -252,6 +363,11 @@ export default function CategoryMediaModal({
     ? selectedParent
     : cats[0]?.name || '';
   const visibleSubs = subs.filter((s) => s.parentCategory === activeParent);
+  const visibleSubSubs = subSubs.filter(
+    (ss) =>
+      ss.parentCategory === activeSubSubParentCat &&
+      (subSubParentSub === 'All' || (ss.parentSubCategory || 'All') === subSubParentSub)
+  );
 
   return (
     <div
@@ -271,7 +387,7 @@ export default function CategoryMediaModal({
         className="card-box"
         style={{
           width: '100%',
-          maxWidth: '820px',
+          maxWidth: '860px',
           maxHeight: '92vh',
           overflowY: 'auto',
           boxShadow: 'var(--shadow-lg)',
@@ -289,9 +405,11 @@ export default function CategoryMediaModal({
           }}
         >
           <div>
-            <h2 style={{ fontSize: '1.2rem' }}>Manage Categories, Sub-Categories &amp; Images</h2>
+            <h2 style={{ fontSize: '1.2rem' }}>
+              Manage Categories, Sub-Categories &amp; Company Logos
+            </h2>
             <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-              Add, rename, delete, or upload photos for any category or sub-category
+              Add, rename, delete, or upload photos/company logos for any level
             </span>
           </div>
           <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
@@ -305,7 +423,7 @@ export default function CategoryMediaModal({
             className={`btn btn-sm ${tab === 'main' ? 'btn-primary' : 'btn-secondary'}`}
             onClick={() => setTab('main')}
           >
-            Main Categories ({cats.length})
+            1. Main Categories ({cats.length})
           </button>
           <button
             type="button"
@@ -317,7 +435,19 @@ export default function CategoryMediaModal({
               setTab('sub');
             }}
           >
-            Sub-Categories ({subs.length})
+            2. Sub-Categories ({subs.length})
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${tab === 'subsub' ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => {
+              if (!cats.some((c) => c.name === subSubParentCat)) {
+                setSubSubParentCat(cats[0]?.name || '');
+              }
+              setTab('subsub');
+            }}
+          >
+            3. Sub-Sub-Categories / Companies ({subSubs.length})
           </button>
         </div>
 
@@ -610,12 +740,188 @@ export default function CategoryMediaModal({
           </>
         )}
 
+        {tab === 'subsub' && (
+          <>
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: '8px',
+                alignItems: 'center',
+                marginBottom: '14px',
+                background: 'var(--surface)',
+                padding: '10px 12px',
+                borderRadius: '10px',
+                border: '1px solid var(--border)',
+              }}
+            >
+              <select
+                className="select-control"
+                value={activeSubSubParentCat}
+                onChange={(e) => {
+                  setSubSubParentCat(e.target.value);
+                  setSubSubParentSub('All');
+                }}
+              >
+                {cats.map((c) => (
+                  <option key={c.id} value={c.name}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                className="select-control"
+                value={subSubParentSub}
+                onChange={(e) => setSubSubParentSub(e.target.value)}
+              >
+                <option value="All">All Sub-Categories (Show across whole category)</option>
+                {subOptionsForSubSub.map((s) => (
+                  <option key={s.id} value={s.name}>
+                    Only inside: {s.label || s.name}
+                  </option>
+                ))}
+              </select>
+
+              <input
+                className="input-control"
+                style={{ flex: '1 1 170px' }}
+                placeholder="Company / Sub-Sub-Category (e.g. King, Ashirvad)"
+                value={newSubSubName}
+                onChange={(e) => setNewSubSubName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddSubSubCategory();
+                  }
+                }}
+              />
+
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={handleAddSubSubCategory}
+              >
+                + Add Company / Group
+              </button>
+            </div>
+
+            {visibleSubSubs.length === 0 ? (
+              <div className="card-box" style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)', marginBottom: '16px' }}>
+                No Sub-Sub-Categories / Companies under <strong>{activeSubSubParentCat}</strong> yet.
+                Add e.g. <strong>King</strong> or <strong>Ashirvad</strong> above and upload its logo!
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '18px' }}>
+                {visibleSubSubs.map((ss) => (
+                  <div
+                    key={ss.id}
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      gap: '8px',
+                      padding: '10px 12px',
+                      border: '1px solid var(--border)',
+                      borderRadius: '10px',
+                      background: '#ffffff',
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: '48px',
+                        height: '48px',
+                        borderRadius: '8px',
+                        background: 'var(--surface)',
+                        border: '1px solid var(--border)',
+                        display: 'grid',
+                        placeItems: 'center',
+                        overflow: 'hidden',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {ss.imageUrl ? (
+                        <img
+                          src={ss.imageUrl}
+                          alt={ss.name}
+                          style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                        />
+                      ) : (
+                        <span style={{ fontSize: '0.68rem', color: 'var(--text-light)' }}>Logo</span>
+                      )}
+                    </div>
+
+                    <input
+                      className="input-control"
+                      style={{ flex: '1 1 150px', fontWeight: 600 }}
+                      placeholder="Company / Group Name"
+                      value={ss.name}
+                      onChange={(e) =>
+                        setSubSubs((prev) =>
+                          prev.map((x) => (x.id === ss.id ? { ...x, name: e.target.value } : x))
+                        )
+                      }
+                    />
+
+                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                      {ss.parentSubCategory === 'All'
+                        ? 'All Sub-Cats'
+                        : `In: ${ss.parentSubCategory}`}
+                    </span>
+
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => handleUpload('subsub', ss.id, e)}
+                      style={{ fontSize: '0.76rem', maxWidth: '175px' }}
+                    />
+
+                    <input
+                      className="input-control"
+                      style={{ maxWidth: '140px', padding: '5px 8px', fontSize: '0.76rem' }}
+                      placeholder="Or logo URL"
+                      value={(ss.imageUrl || '').startsWith('data:') ? '' : ss.imageUrl || ''}
+                      onChange={(e) =>
+                        setSubSubs((prev) =>
+                          prev.map((x) => (x.id === ss.id ? { ...x, imageUrl: e.target.value } : x))
+                        )
+                      }
+                    />
+
+                    {ss.imageUrl && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() =>
+                          setSubSubs((prev) =>
+                            prev.map((x) => (x.id === ss.id ? { ...x, imageUrl: '' } : x))
+                          )
+                        }
+                      >
+                        Clear Logo
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      onClick={() => handleDeleteSubSubCategory(ss)}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', paddingTop: '12px', borderTop: '1px solid var(--border)' }}>
           <button type="button" className="btn btn-secondary" onClick={onClose}>
             Cancel
           </button>
           <button type="button" className="btn btn-primary" disabled={saving} onClick={handleSaveAll}>
-            {saving ? 'Saving to Cloud...' : 'Save All Categories & Images'}
+            {saving ? 'Saving to Cloud...' : 'Save All Categories & Logos'}
           </button>
         </div>
       </div>

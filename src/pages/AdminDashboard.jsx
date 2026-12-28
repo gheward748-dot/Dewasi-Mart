@@ -31,6 +31,7 @@ const EMPTY_FORM = {
   name: '',
   category: CATEGORIES[0].name,
   subCategory: 'Interior',
+  subSubCategory: '',
   unit: '',
   listPrice: '',
   purchaseDiscPct: '',
@@ -154,6 +155,7 @@ export default function AdminDashboard() {
     products,
     categoriesList,
     subCategoriesList,
+    subSubCategoriesList,
     pricingRules,
     adminOrders,
     adminPurchases,
@@ -226,7 +228,6 @@ export default function AdminDashboard() {
   const [prodSort, setProdSort] = useState('name-asc');
   const [stockFilter, setStockFilter] = useState('all');
   const [customStockInputs, setCustomStockInputs] = useState({});
-  const [variantQuickBrand, setVariantQuickBrand] = useState('');
 
   const [orderSearch, setOrderSearch] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState('All');
@@ -332,7 +333,7 @@ export default function AdminDashboard() {
           if (stk <= 10) {
             rows.push({
               name: p.name,
-              unit: v.brand ? `${v.brand} • ${v.unit}` : v.unit,
+              unit: v.unit,
               category: p.category,
               stock: stk,
               cost: Number(v.purchasePrice || p.purchasePrice || 0),
@@ -372,16 +373,13 @@ export default function AdminDashboard() {
       const catMatch = prodCategory === 'All' || p.category === prodCategory;
       const variantMatch =
         Array.isArray(p.variants) &&
-        p.variants.some(
-          (v) =>
-            (v.unit || '').toLowerCase().includes(q) ||
-            (v.brand || '').toLowerCase().includes(q)
-        );
+        p.variants.some((v) => (v.unit || '').toLowerCase().includes(q));
       const queryMatch =
         !q ||
         p.name.toLowerCase().includes(q) ||
         (p.sku || '').toLowerCase().includes(q) ||
         (p.unit || '').toLowerCase().includes(q) ||
+        (p.subSubCategory || '').toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q) ||
         variantMatch;
       const m = getProductStockMetrics(p);
@@ -474,6 +472,19 @@ export default function AdminDashboard() {
     return subCategoriesList.filter((s) => s.parentCategory === editingForm.category);
   }, [editingForm, subCategoriesList]);
 
+  const editingSubSubs = useMemo(() => {
+    if (!editingForm) return [];
+    const list = subSubCategoriesList
+      .filter(
+        (ss) =>
+          ss.parentCategory === editingForm.category &&
+          ((ss.parentSubCategory || 'All') === 'All' ||
+            ss.parentSubCategory === editingForm.subCategory)
+      )
+      .map((ss) => ss.name);
+    return Array.from(new Set(list));
+  }, [editingForm, subSubCategoriesList]);
+
   const handleLogin = async (e) => {
     e.preventDefault();
     setAuthError('');
@@ -502,7 +513,6 @@ export default function AdminDashboard() {
   const handleOpenNew = () => {
     setFormError('');
     setIsNewProduct(true);
-    setVariantQuickBrand('');
     const defaultCat = categoriesList[0]?.name || CATEGORIES[0].name;
     const defaultSubs = subCategoriesList.filter((s) => s.parentCategory === defaultCat);
     const defaultSub = defaultSubs[0]?.name || '';
@@ -513,6 +523,7 @@ export default function AdminDashboard() {
       sku: `DM-${Math.floor(100 + Math.random() * 900)}`,
       category: defaultCat,
       subCategory: defaultSub,
+      subSubCategory: '',
       purchaseDiscPct: rule ? String(rule.purchaseDiscPct || '') : '',
       sellingDiscPct: rule ? String(rule.sellingDiscPct || '') : '',
       variants: [],
@@ -522,7 +533,6 @@ export default function AdminDashboard() {
   const handleCloneProduct = (product) => {
     setFormError('');
     setIsNewProduct(true);
-    setVariantQuickBrand('');
     const catSubs = subCategoriesList.filter((s) => s.parentCategory === product.category);
     const fallbackSub =
       product.category === 'Paints'
@@ -537,6 +547,7 @@ export default function AdminDashboard() {
       sku: `DM-${Math.floor(100 + Math.random() * 900)}`,
       name: `${product.name} (Copy)`,
       subCategory: resolvedSub,
+      subSubCategory: product.subSubCategory || '',
       imageUrl: product.imageUrl || '',
       listPrice: product.listPrice ? String(product.listPrice) : '',
       purchaseDiscPct:
@@ -558,7 +569,6 @@ export default function AdminDashboard() {
       variants: Array.isArray(product.variants)
         ? product.variants.map((v, idx) => ({
             id: `var-${Date.now()}-${idx}`,
-            brand: v.brand || '',
             unit: v.unit || '',
             listPrice: v.listPrice ? String(v.listPrice) : '',
             purchasePrice: v.purchasePrice ? String(v.purchasePrice) : '',
@@ -601,6 +611,7 @@ export default function AdminDashboard() {
           sku: `DM-${Math.floor(100 + Math.random() * 900)}`,
           category: defaultCat,
           subCategory: '',
+          subSubCategory: '',
           variants: [],
         };
         const matchedCat =
@@ -650,19 +661,23 @@ export default function AdminDashboard() {
   const handleOpenEdit = (product) => {
     setFormError('');
     setIsNewProduct(false);
-    setVariantQuickBrand('');
     const catSubs = subCategoriesList.filter((s) => s.parentCategory === product.category);
     const fallbackSub =
       product.category === 'Paints'
         ? inferPaintSubCategory(product)
         : catSubs[0]?.name || '';
     const resolvedSub = product.subCategory || fallbackSub;
-    const rule = pricingRules?.[getRuleKey(product.category, resolvedSub)];
+    const resolvedSubSub = product.subSubCategory || '';
+    const rule =
+      (resolvedSubSub &&
+        pricingRules?.[getRuleKey(product.category, resolvedSub, resolvedSubSub)]) ||
+      pricingRules?.[getRuleKey(product.category, resolvedSub)];
 
     setEditingForm({
       ...EMPTY_FORM,
       ...product,
       subCategory: resolvedSub,
+      subSubCategory: resolvedSubSub,
       imageUrl: product.imageUrl || '',
       listPrice: product.listPrice ? String(product.listPrice) : '',
       purchaseDiscPct:
@@ -701,7 +716,12 @@ export default function AdminDashboard() {
   };
 
   const applyListPricingToForm = (nextForm) => {
-    const rule = pricingRules?.[getRuleKey(nextForm.category, nextForm.subCategory)];
+    const rule =
+      (nextForm.subSubCategory &&
+        pricingRules?.[
+          getRuleKey(nextForm.category, nextForm.subCategory, nextForm.subSubCategory)
+        ]) ||
+      pricingRules?.[getRuleKey(nextForm.category, nextForm.subCategory)];
     const isBasic = Boolean(rule?.isBasicPlusGst);
     const gstPct = Number(rule?.gstPct || 18);
 
@@ -737,37 +757,29 @@ export default function AdminDashboard() {
       updated.variants = nextForm.variants.map((v) => {
         const vList = Number(v.listPrice);
         if (vList <= 0) return v;
-        const brandRule =
-          (v.brand && pricingRules?.[getRuleKey(nextForm.category, nextForm.subCategory, v.brand)]) ||
-          rule;
-        const pDisc = brandRule?.purchaseDiscPct ?? nextForm.purchaseDiscPct;
-        const sDisc = brandRule?.sellingDiscPct ?? nextForm.sellingDiscPct;
-        const vBasic = Boolean(brandRule?.isBasicPlusGst ?? isBasic);
-        const vGst = Number(brandRule?.gstPct ?? gstPct);
-
         return {
           ...v,
-          mrp: String(vBasic ? Math.round(vList * (1 + vGst / 100)) : Math.round(vList)),
-          ...(pDisc !== ''
+          mrp: String(isBasic ? Math.round(vList * (1 + gstPct / 100)) : Math.round(vList)),
+          ...(nextForm.purchaseDiscPct !== ''
             ? {
                 purchasePrice: String(
                   calcPriceFromList({
                     listPrice: vList,
-                    discPct: pDisc,
-                    isBasicPlusGst: vBasic,
-                    gstPct: vGst,
+                    discPct: nextForm.purchaseDiscPct,
+                    isBasicPlusGst: isBasic,
+                    gstPct,
                   })
                 ),
               }
             : {}),
-          ...(sDisc !== ''
+          ...(nextForm.sellingDiscPct !== ''
             ? {
                 price: String(
                   calcPriceFromList({
                     listPrice: vList,
-                    discPct: sDisc,
-                    isBasicPlusGst: vBasic,
-                    gstPct: vGst,
+                    discPct: nextForm.sellingDiscPct,
+                    isBasicPlusGst: isBasic,
+                    gstPct,
                   })
                 ),
               }
@@ -785,7 +797,6 @@ export default function AdminDashboard() {
         ...(prev.variants || []),
         {
           id: `var-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-          brand: variantQuickBrand.trim(),
           unit: unitLabel,
           listPrice: '',
           purchasePrice: '',
@@ -800,15 +811,11 @@ export default function AdminDashboard() {
   const handleApplyPaintPackPreset = () => {
     setEditingForm((prev) => {
       const existing = prev.variants || [];
-      const bClean = variantQuickBrand.trim();
-      const existingKeys = new Set(
-        existing.map((v) => `${(v.brand || '').trim().toLowerCase()}::${v.unit.trim().toLowerCase()}`)
-      );
+      const existingUnits = new Set(existing.map((v) => v.unit.trim().toLowerCase()));
       const additions = ['20 Ltr', '10 Ltr', '4 Ltr', '1 Ltr']
-        .filter((u) => !existingKeys.has(`${bClean.toLowerCase()}::${u.toLowerCase()}`))
+        .filter((u) => !existingUnits.has(u.toLowerCase()))
         .map((u, idx) => ({
           id: `var-${Date.now()}-${idx}`,
-          brand: bClean,
           unit: u,
           listPrice: '',
           purchasePrice: '',
@@ -823,15 +830,11 @@ export default function AdminDashboard() {
   const handleApplyPlumbingSizePreset = () => {
     setEditingForm((prev) => {
       const existing = prev.variants || [];
-      const bClean = variantQuickBrand.trim();
-      const existingKeys = new Set(
-        existing.map((v) => `${(v.brand || '').trim().toLowerCase()}::${v.unit.trim().toLowerCase()}`)
-      );
+      const existingUnits = new Set(existing.map((v) => v.unit.trim().toLowerCase()));
       const additions = ['1/2"', '3/4"', '1"', '1 1/4"', '1 1/2"', '2"']
-        .filter((u) => !existingKeys.has(`${bClean.toLowerCase()}::${u.toLowerCase()}`))
+        .filter((u) => !existingUnits.has(u.toLowerCase()))
         .map((u, idx) => ({
           id: `var-${Date.now()}-${idx}`,
-          brand: bClean,
           unit: u,
           listPrice: '',
           purchasePrice: '',
@@ -845,44 +848,41 @@ export default function AdminDashboard() {
 
   const handleUpdateVariantRow = (idx, field, val) => {
     setEditingForm((prev) => {
-      const baseRule = pricingRules?.[getRuleKey(prev.category, prev.subCategory)];
+      const rule =
+        (prev.subSubCategory &&
+          pricingRules?.[
+            getRuleKey(prev.category, prev.subCategory, prev.subSubCategory)
+          ]) ||
+        pricingRules?.[getRuleKey(prev.category, prev.subCategory)];
+      const isBasic = Boolean(rule?.isBasicPlusGst);
+      const gstPct = Number(rule?.gstPct || 18);
 
       return {
         ...prev,
         variants: (prev.variants || []).map((v, i) => {
           if (i !== idx) return v;
           const nextRow = { ...v, [field]: val };
-          const activeBrand = field === 'brand' ? val : v.brand;
-          const brandRule =
-            (activeBrand &&
-              pricingRules?.[getRuleKey(prev.category, prev.subCategory, activeBrand)]) ||
-            baseRule;
-          const isBasic = Boolean(brandRule?.isBasicPlusGst);
-          const gstPct = Number(brandRule?.gstPct || 18);
-          const pDisc = brandRule?.purchaseDiscPct ?? prev.purchaseDiscPct;
-          const sDisc = brandRule?.sellingDiscPct ?? prev.sellingDiscPct;
-
-          if (field === 'listPrice' || (field === 'brand' && Number(nextRow.listPrice) > 0)) {
-            const vList = Number(nextRow.listPrice);
+          if (field === 'listPrice') {
+            const vList = Number(val);
             if (vList > 0) {
               nextRow.mrp = String(
                 isBasic ? Math.round(vList * (1 + gstPct / 100)) : Math.round(vList)
               );
-              if (pDisc !== '') {
+              if (prev.purchaseDiscPct !== '') {
                 nextRow.purchasePrice = String(
                   calcPriceFromList({
                     listPrice: vList,
-                    discPct: pDisc,
+                    discPct: prev.purchaseDiscPct,
                     isBasicPlusGst: isBasic,
                     gstPct,
                   })
                 );
               }
-              if (sDisc !== '') {
+              if (prev.sellingDiscPct !== '') {
                 nextRow.price = String(
                   calcPriceFromList({
                     listPrice: vList,
-                    discPct: sDisc,
+                    discPct: prev.sellingDiscPct,
                     isBasicPlusGst: isBasic,
                     gstPct,
                   })
@@ -901,6 +901,24 @@ export default function AdminDashboard() {
       ...prev,
       variants: (prev.variants || []).filter((_, i) => i !== idx),
     }));
+  };
+
+  const handleCleanDuplicateVariants = () => {
+    setEditingForm((prev) => {
+      const seen = new Set();
+      const cleaned = [];
+      (prev.variants || []).forEach((v) => {
+        if (v.brand && String(v.brand).trim()) {
+          return;
+        }
+        const key = String(v.unit || '').trim().toLowerCase();
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        cleaned.push({ ...v, brand: '' });
+      });
+      return { ...prev, variants: cleaned };
+    });
+    showToast('Removed extra/branded duplicate sizes! Click Save Product to confirm.');
   };
 
   const handleImageUpload = async (e) => {
@@ -943,7 +961,6 @@ export default function AdminDashboard() {
       const vStock = Math.max(0, Number(v.stock) || 0);
       cleanVariants.push({
         id: v.id || `var-${Date.now()}-${cleanVariants.length}`,
-        brand: (v.brand || '').trim(),
         unit: v.unit.trim(),
         listPrice: v.listPrice ? Number(v.listPrice) : null,
         price: vPrice,
@@ -1003,6 +1020,7 @@ export default function AdminDashboard() {
         name: editingForm.name.trim(),
         unit: resolvedUnit,
         subCategory: resolvedSub,
+        subSubCategory: (editingForm.subSubCategory || '').trim(),
         imageUrl: editingForm.imageUrl.trim(),
         listPrice: editingForm.listPrice
           ? Number(editingForm.listPrice)
@@ -1129,7 +1147,7 @@ export default function AdminDashboard() {
     }
     downloadCsv(
       'dewasi-mart-reorder-list.csv',
-      ['Item Name', 'Brand / Size', 'Category', 'Current Stock', 'Last Cost (INR)'],
+      ['Item Name', 'Size / Pack', 'Category', 'Current Stock', 'Last Cost (INR)'],
       reorderRows.map((r) => [r.name, r.unit, r.category, r.stock, r.cost])
     );
     showToast(`Downloaded Reorder CSV (${reorderRows.length} items)`);
@@ -1169,12 +1187,13 @@ export default function AdminDashboard() {
   const handleExportProductsCsv = () => {
     downloadCsv(
       'dewasi-mart-products.csv',
-      ['SKU', 'Name', 'Category', 'Sub-Category', 'Unit', 'List Price', 'Buy Disc %', 'Purchase Price (INR)', 'Sell Disc %', 'Selling Price (INR)', 'MRP (INR)', 'Stock'],
+      ['SKU', 'Name', 'Category', 'Sub-Category', 'Sub-Sub-Category', 'Unit', 'List Price', 'Buy Disc %', 'Purchase Price (INR)', 'Sell Disc %', 'Selling Price (INR)', 'MRP (INR)', 'Stock'],
       filteredProducts.map((p) => [
         p.sku,
         p.name,
         p.category,
         p.subCategory || (p.category === 'Paints' ? inferPaintSubCategory(p) : ''),
+        p.subSubCategory || '',
         p.unit,
         p.listPrice || p.mrp || '',
         p.purchaseDiscPct ?? '',
@@ -1293,16 +1312,14 @@ export default function AdminDashboard() {
   const TAB_TITLES = {
     orders: { title: 'Orders & Billing', sub: 'Manage online orders, counter bills, split payments & PDFs' },
     khata: { title: 'Khata Book (Debtors & Creditors)', sub: 'Track customer receivables, supplier payables, notes, photos & party ledgers' },
-    products: { title: 'Product Catalog', sub: 'Manage multi-brand items, brand discount rules, PDF imports & photos' },
-    inventory: { title: 'Inventory & Stock Value', sub: 'Track stock levels per brand/size, reorder alerts & 1-click valuation' },
+    products: { title: 'Product Catalog', sub: 'Manage items, sub-sub-categories, discounts, PDF imports & photos' },
+    inventory: { title: 'Inventory & Stock Value', sub: 'Track stock levels per size, reorder alerts & 1-click stock valuation' },
     cashbook: { title: 'Cash Book, Purchases & Returns', sub: 'Track Today Galla, Cash Drawer, UPI Bank, AI bill scan & returns' },
     reports: { title: 'Reports & Balance Sheet', sub: 'GMROI Insights, Trading P&L, Balance Sheet & CA PDF Export' },
     karigar: { title: 'Karigar Loyalty (Dewasi ID)', sub: 'Approve Dewasi IDs, track total earned points, gift targets & payouts' },
   };
 
-  const currentMeta = TAB_TITLES[activeTab] || TAB_TITLES.orders;
-
-  return (
+  const currentMeta = TAB_TITLES[activeTab] || TAB_TITLES.orders;return (
     <div className="suite-layout">
       <style>{`
         .suite-layout {
@@ -1522,7 +1539,7 @@ export default function AdminDashboard() {
             className="suite-nav-btn"
             onClick={() => setShowCatMedia(true)}
           >
-            <span>9. Category Images</span>
+            <span>9. Categories &amp; Logos</span>
           </button>
 
           <button
@@ -1550,7 +1567,7 @@ export default function AdminDashboard() {
             className="suite-nav-btn"
             onClick={() => setShowPlumbingPricing(true)}
           >
-            <span>11. Plumbing Brands &amp; PDF</span>
+            <span>11. Plumbing Discounts &amp; PDF</span>
           </button>
 
           <button
@@ -1685,10 +1702,10 @@ export default function AdminDashboard() {
                 onError={(msg) => showToast(msg)}
               />
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowPlumbingPricing(true)}>
-                Plumbing Brands &amp; PDF
+                Plumbing Discounts &amp; PDF
               </button>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowCatMedia(true)}>
-                Category Images
+                Categories &amp; Logos
               </button>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowPaintCalc(true)}>
                 Paint Calculator
@@ -1834,6 +1851,7 @@ export default function AdminDashboard() {
                           ...prev,
                           category: nextCat,
                           subCategory: nextSub,
+                          subSubCategory: '',
                           purchaseDiscPct: rule ? String(rule.purchaseDiscPct || '') : prev.purchaseDiscPct,
                           sellingDiscPct: rule ? String(rule.sellingDiscPct || '') : prev.sellingDiscPct,
                         })
@@ -1856,7 +1874,16 @@ export default function AdminDashboard() {
                       value={editingForm.subCategory || editingCategorySubs[0]?.name || ''}
                       onChange={(e) => {
                         const nextSub = e.target.value;
-                        const rule = pricingRules?.[getRuleKey(editingForm.category, nextSub)];
+                        const rule =
+                          (editingForm.subSubCategory &&
+                            pricingRules?.[
+                              getRuleKey(
+                                editingForm.category,
+                                nextSub,
+                                editingForm.subSubCategory
+                              )
+                            ]) ||
+                          pricingRules?.[getRuleKey(editingForm.category, nextSub)];
                         setEditingForm((prev) =>
                           applyListPricingToForm({
                             ...prev,
@@ -1875,6 +1902,40 @@ export default function AdminDashboard() {
                     </select>
                   </div>
                 )}
+
+                <div className="form-field">
+                  <label>Sub-Sub-Category / Company (optional)</label>
+                  <input
+                    list="subsub-edit-list"
+                    className="input-control"
+                    placeholder="e.g., King (shows in top bar)"
+                    value={editingForm.subSubCategory || ''}
+                    onChange={(e) => {
+                      const nextSS = e.target.value;
+                      const rule =
+                        (nextSS &&
+                          pricingRules?.[
+                            getRuleKey(editingForm.category, editingForm.subCategory, nextSS)
+                          ]) ||
+                        pricingRules?.[
+                          getRuleKey(editingForm.category, editingForm.subCategory)
+                        ];
+                      setEditingForm((prev) =>
+                        applyListPricingToForm({
+                          ...prev,
+                          subSubCategory: nextSS,
+                          purchaseDiscPct: rule ? String(rule.purchaseDiscPct || '') : prev.purchaseDiscPct,
+                          sellingDiscPct: rule ? String(rule.sellingDiscPct || '') : prev.sellingDiscPct,
+                        })
+                      );
+                    }}
+                  />
+                  <datalist id="subsub-edit-list">
+                    {editingSubSubs.map((ss) => (
+                      <option key={ss} value={ss} />
+                    ))}
+                  </datalist>
+                </div>
 
                 <div className="form-field">
                   <label>Default Pack / Unit *</label>
@@ -1906,7 +1967,7 @@ export default function AdminDashboard() {
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' }}>
                     <strong style={{ fontSize: '0.84rem', color: 'var(--green-dark)' }}>
-                      Optional: Auto-Calculate from Company List Price (Auto-uses Brand Discount if Brand is entered below)
+                      Optional: Auto-Calculate from Company List Price (Works on Single Item &amp; All Size Options Below)
                     </strong>
                     <button
                       type="button"
@@ -1914,7 +1975,7 @@ export default function AdminDashboard() {
                       style={{ fontSize: '0.74rem', padding: '3px 8px' }}
                       onClick={() => setShowPlumbingPricing(true)}
                     >
-                      Edit Brand Discounts
+                      Edit Sub-Category Discounts
                     </button>
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px' }}>
@@ -1971,7 +2032,7 @@ export default function AdminDashboard() {
                   </div>
                 </div>
 
-                {/* Multi-Brand & Multi-Size Options Editor */}
+                {/* Clean Multi-Size / Pack Options Editor */}
                 <div
                   className="form-field full"
                   style={{
@@ -1993,51 +2054,53 @@ export default function AdminDashboard() {
                   >
                     <div>
                       <strong style={{ fontSize: '0.88rem' }}>
-                        Brands &amp; Sizes (Share 1 Photo &amp; Description Across Multiple Brands!)
+                        Different Sizes / Pack Options (1 Product &rarr; Multiple Sizes like 1/2&quot;, 3/4&quot;, 1&quot;, 1 1/4&quot;)
                       </strong>
                       <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                        Pick or type a Brand (e.g. Ashirvad, Astral, Prince) and add its sizes &amp; List ₹!
+                        Just type <strong>List ₹</strong> &amp; <strong>Stock</strong> on each size row!
                       </div>
                     </div>
-                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
-                      <input
-                        className="input-control"
-                        style={{ width: '130px', padding: '5px 8px', fontSize: '0.8rem' }}
-                        placeholder="Brand (optional)"
-                        value={variantQuickBrand}
-                        onChange={(e) => setVariantQuickBrand(e.target.value)}
-                      />
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      {(editingForm.variants || []).some((v) => v.brand) && (
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          onClick={handleCleanDuplicateVariants}
+                        >
+                          Remove Mixed Brand Rows
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
                         onClick={handleApplyPlumbingSizePreset}
                       >
-                        + 1/2&quot; to 2&quot;
+                        + Quick: 1/2&quot; to 2&quot;
                       </button>
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
                         onClick={handleApplyPaintPackPreset}
                       >
-                        + 20L / 10L / 4L / 1L
+                        + Quick: 20L / 10L / 4L / 1L
                       </button>
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
                         onClick={() => handleAddVariantRow('')}
                       >
-                        + Add Row
+                        + Add Size
                       </button>
                     </div>
                   </div>
 
                   {(editingForm.variants || []).length > 0 && (
                     <div style={{ overflowX: 'auto', marginTop: '8px' }}>
-                      <div style={{ minWidth: '730px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      <div style={{ minWidth: '640px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
                         <div
                           style={{
                             display: 'grid',
-                            gridTemplateColumns: '1fr 0.9fr 0.8fr 0.8fr 0.8fr 0.8fr 0.65fr auto',
+                            gridTemplateColumns: '1fr 0.9fr 0.9fr 0.9fr 0.9fr 0.7fr auto',
                             gap: '6px',
                             fontSize: '0.72rem',
                             fontWeight: 700,
@@ -2045,7 +2108,6 @@ export default function AdminDashboard() {
                             padding: '0 2px',
                           }}
                         >
-                          <span>Brand (Optional)</span>
                           <span>Size / Pack *</span>
                           <span>List ₹</span>
                           <span>Cost ₹</span>
@@ -2060,18 +2122,11 @@ export default function AdminDashboard() {
                             key={v.id || idx}
                             style={{
                               display: 'grid',
-                              gridTemplateColumns: '1fr 0.9fr 0.8fr 0.8fr 0.8fr 0.8fr 0.65fr auto',
+                              gridTemplateColumns: '1fr 0.9fr 0.9fr 0.9fr 0.9fr 0.7fr auto',
                               gap: '6px',
                               alignItems: 'center',
                             }}
                           >
-                            <input
-                              className="input-control"
-                              style={{ padding: '6px 8px', fontSize: '0.82rem' }}
-                              placeholder="e.g. Astral"
-                              value={v.brand || ''}
-                              onChange={(e) => handleUpdateVariantRow(idx, 'brand', e.target.value)}
-                            />
                             <input
                               className="input-control"
                               style={{ padding: '6px 8px', fontSize: '0.82rem', fontWeight: 600 }}
@@ -2333,7 +2388,7 @@ export default function AdminDashboard() {
                 type="text"
                 className="input-control"
                 style={{ flex: '1 1 240px' }}
-                placeholder="Search item by name, brand, SKU, or size..."
+                placeholder="Search item by name, company, SKU, or size..."
                 value={prodSearch}
                 onChange={(e) => setProdSearch(e.target.value)}
               />
@@ -2430,9 +2485,6 @@ export default function AdminDashboard() {
                 <tbody>
                   {filteredProducts.map((p) => {
                     const sm = getProductStockMetrics(p);
-                    const brandSet = Array.from(
-                      new Set(sm.variants.map((v) => v.brand).filter(Boolean))
-                    );
                     return (
                       <tr key={p.id}>
                         <td>
@@ -2455,8 +2507,7 @@ export default function AdminDashboard() {
                           <strong>{p.name}</strong>
                           <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
                             {p.unit}
-                            {brandSet.length > 0 ? ` • Brands: ${brandSet.join(', ')}` : ''}
-                            {sm.hasVariants ? ` • ${sm.variants.length} options` : ''}
+                            {sm.hasVariants ? ` • ${sm.variants.length} size options` : ''}
                             {p.gstRate !== undefined && p.gstRate !== null
                               ? ` • ${p.gstRate}% GST`
                               : ''}
@@ -2469,6 +2520,7 @@ export default function AdminDashboard() {
                           {(p.subCategory || p.category === 'Paints') && (
                             <div style={{ fontSize: '0.73rem', color: 'var(--green-dark)' }}>
                               {p.subCategory || inferPaintSubCategory(p)}
+                              {p.subSubCategory ? ` › ${p.subSubCategory}` : ''}
                             </div>
                           )}
                         </td>
@@ -2533,7 +2585,7 @@ export default function AdminDashboard() {
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Product &amp; Brand / Size</th>
+                    <th>Product &amp; Size</th>
                     <th>Category</th>
                     <th>Stock Value (Cost)</th>
                     <th>Current Stock</th>
@@ -2552,7 +2604,7 @@ export default function AdminDashboard() {
                           <td>
                             <strong>{p.name}</strong>
                             <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                              {p.sku} &bull; {sm.hasVariants ? `${sm.variants.length} brand/size options` : p.unit}
+                              {p.sku} &bull; {sm.hasVariants ? `${sm.variants.length} sub-sizes` : p.unit}
                             </div>
                           </td>
                           <td>{p.category}</td>
@@ -2632,14 +2684,14 @@ export default function AdminDashboard() {
                               <tr key={inputKey}>
                                 <td style={{ paddingLeft: '28px' }}>
                                   <strong style={{ color: 'var(--green-dark)' }}>
-                                    &lfloor; {v.brand ? `${v.brand} • ` : ''}{v.unit}
+                                    &lfloor; {v.unit}
                                   </strong>
                                   <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
                                     Sell: {formatINR(v.price)}
                                   </div>
                                 </td>
                                 <td style={{ fontSize: '0.76rem', color: 'var(--text-light)' }}>
-                                  {v.brand || 'Size Option'}
+                                  Size Option
                                 </td>
                                 <td>
                                   <strong>{formatINR(vQty * vCost)}</strong>
@@ -3028,6 +3080,7 @@ export default function AdminDashboard() {
         <PlumbingPricingModal
           categoriesList={categoriesList}
           subCategoriesList={subCategoriesList}
+          subSubCategoriesList={subSubCategoriesList}
           products={products}
           pricingRules={pricingRules}
           aiSettings={aiSettings}
@@ -3045,6 +3098,7 @@ export default function AdminDashboard() {
         <CategoryMediaModal
           categoriesList={categoriesList}
           subCategoriesList={subCategoriesList}
+          subSubCategoriesList={subSubCategoriesList}
           products={products}
           onSave={saveStorefrontMediaAdmin}
           onClose={() => setShowCatMedia(false)}

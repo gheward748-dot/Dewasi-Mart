@@ -83,7 +83,11 @@ export function StoreProvider({ children }) {
   const initialHash = parseHash();
 
   const [products, setProducts] = useState([]);
-  const [storefrontMedia, setStorefrontMedia] = useState({ categories: {}, subCategories: {} });
+  const [storefrontMedia, setStorefrontMedia] = useState({
+    categories: {},
+    subCategories: {},
+    subSubCategoryList: [],
+  });
   const [pricingRules, setPricingRules] = useState({});
   const [orders, setOrders] = useState(() => dataService.loadMyOrders());
   const [adminOrders, setAdminOrders] = useState([]);
@@ -124,6 +128,7 @@ export function StoreProvider({ children }) {
   const [selectedProductId, setSelectedProductId] = useState(initialHash.productId);
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [selectedSubCategory, setSelectedSubCategory] = useState('All');
+  const [selectedSubSubCategory, setSelectedSubSubCategory] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [cartOpen, setCartOpen] = useState(false);
   const [lastOrder, setLastOrder] = useState(() => dataService.loadLastOrder());
@@ -155,6 +160,12 @@ export function StoreProvider({ children }) {
       parentCategory: 'Paints',
       imageUrl: storefrontMedia?.subCategories?.[s.name] || '',
     }));
+  }, [storefrontMedia]);
+
+  const subSubCategoriesList = useMemo(() => {
+    return Array.isArray(storefrontMedia?.subSubCategoryList)
+      ? storefrontMedia.subSubCategoryList
+      : [];
   }, [storefrontMedia]);
 
   const showToast = (message) => setToast(message);
@@ -248,6 +259,7 @@ export function StoreProvider({ children }) {
           subCategories: media.subCategories || {},
           categoryList: media.categoryList || null,
           subCategoryList: media.subCategoryList || null,
+          subSubCategoryList: media.subSubCategoryList || [],
         });
       }
     } catch (err) {
@@ -448,8 +460,15 @@ export function StoreProvider({ children }) {
     if (options.category !== undefined) {
       setSelectedCategory(options.category);
       if (options.subCategory === undefined) setSelectedSubCategory('All');
+      if (options.subSubCategory === undefined) setSelectedSubSubCategory('All');
     }
-    if (options.subCategory !== undefined) setSelectedSubCategory(options.subCategory);
+    if (options.subCategory !== undefined) {
+      setSelectedSubCategory(options.subCategory);
+      if (options.subSubCategory === undefined) setSelectedSubSubCategory('All');
+    }
+    if (options.subSubCategory !== undefined) {
+      setSelectedSubSubCategory(options.subSubCategory);
+    }
     if (options.productId !== undefined) setSelectedProductId(options.productId);
     if (options.search !== undefined) setSearchQuery(options.search);
 
@@ -469,23 +488,23 @@ export function StoreProvider({ children }) {
             ? product.variants.find((v) => v.id === item.variantId) || null
             : null;
         const effectivePrice = variant ? Number(variant.price) : Number(product.price);
-        const rawBrand = variant ? String(variant.brand || '').trim() : String(product.brand || '').trim();
-        const baseUnit = variant ? variant.unit : product.unit;
-        const effectiveUnit = rawBrand ? `${rawBrand} • ${baseUnit}` : baseUnit;
+        const effectiveUnit = variant ? variant.unit : product.unit;
         const effectiveCost = variant
           ? Number(variant.purchasePrice || product.purchasePrice || 0)
           : Number(product.purchasePrice || 0);
         const effectiveStock = variant
           ? Number(variant.stock ?? product.stock ?? 0)
           : Number(product.stock ?? 0);
-        const resolvedProduct = {
-          ...product,
-          price: effectivePrice,
-          mrp: variant ? Number(variant.mrp) || effectivePrice : Number(product.mrp) || effectivePrice,
-          unit: effectiveUnit,
-          purchasePrice: effectiveCost,
-          stock: effectiveStock,
-        };
+        const resolvedProduct = variant
+          ? {
+              ...product,
+              price: effectivePrice,
+              mrp: Number(variant.mrp) || effectivePrice,
+              unit: effectiveUnit,
+              purchasePrice: effectiveCost,
+              stock: effectiveStock,
+            }
+          : product;
 
         return {
           ...item,
@@ -524,9 +543,7 @@ export function StoreProvider({ children }) {
     const stockVal = variant ? Number(variant.stock ?? product.stock ?? 0) : Number(product.stock ?? 0);
     const hasStockCap = stockVal > 0;
     const normVarId = variant ? variant.id : null;
-    const labelSuffix = variant
-      ? ` (${variant.brand ? variant.brand + ' • ' : ''}${variant.unit})`
-      : '';
+    const labelSuffix = variant ? ` (${variant.unit})` : '';
 
     setCart((prev) => {
       const existing = prev.find(
@@ -734,8 +751,10 @@ export function StoreProvider({ children }) {
   const saveStorefrontMediaAdmin = async ({
     categoryList,
     subCategoryList,
+    subSubCategoryList = subSubCategoriesList,
     categoryRenames = [],
     subCategoryRenames = [],
+    subSubCategoryRenames = [],
   }) => {
     const categoriesMap = {};
     categoryList.forEach((c) => {
@@ -746,15 +765,22 @@ export function StoreProvider({ children }) {
       if (s.imageUrl) subCategoriesMap[s.name] = s.imageUrl;
     });
 
-    const payload = { categoryList, subCategoryList, categories: categoriesMap, subCategories: subCategoriesMap };
+    const payload = {
+      categoryList,
+      subCategoryList,
+      subSubCategoryList,
+      categories: categoriesMap,
+      subCategories: subCategoriesMap,
+    };
     await dataService.saveStorefrontMedia(payload);
     setStorefrontMedia(payload);
 
     let updatedProds = products;
     if (categoryRenames.length > 0) updatedProds = await dataService.batchRenameCategory(categoryRenames);
     if (subCategoryRenames.length > 0) updatedProds = await dataService.batchRenameSubCategory(subCategoryRenames);
+    if (subSubCategoryRenames.length > 0) updatedProds = await dataService.batchRenameSubSubCategory(subSubCategoryRenames);
     setProducts(updatedProds);
-    showToast('Categories & images saved to cloud!');
+    showToast('Categories, Sub-Sub-Categories & logos saved to cloud!');
   };
 
   const createPlumbingSubCategoriesAdmin = async (categoryName, presets = []) => {
@@ -786,6 +812,7 @@ export function StoreProvider({ children }) {
     await saveStorefrontMediaAdmin({
       categoryList: categoriesList,
       subCategoryList: existingSubs,
+      subSubCategoryList: subSubCategoriesList,
     });
     showToast(`Added ${addedCount} plumbing sub-categories!`);
   };
@@ -793,24 +820,21 @@ export function StoreProvider({ children }) {
   const savePricingRulesAdmin = async (rules) => {
     const saved = await dataService.savePricingRules(rules);
     setPricingRules(saved);
-    showToast('Brand discount rules saved!');
+    showToast('Discount rules saved!');
   };
 
   const applySubCategoryDiscountsAdmin = async (categoryName, subCategoryName, rule) => {
-    const targetBrand = String(rule.brand || '').trim().toLowerCase();
+    const targetSubSub = String(rule.subSubCategory || '').trim().toLowerCase();
     const matching = products.filter((p) => {
       if (p.category !== categoryName || p.subCategory !== subCategoryName) return false;
-      const hasList =
+      if (targetSubSub && String(p.subSubCategory || '').trim().toLowerCase() !== targetSubSub) {
+        return false;
+      }
+      return (
         Number(p.mrp) > 0 ||
         Number(p.listPrice) > 0 ||
         (Array.isArray(p.variants) &&
-          p.variants.some((v) => Number(v.listPrice || v.mrp) > 0));
-      if (!hasList) return false;
-      if (!targetBrand) return true;
-      return (
-        String(p.brand || '').toLowerCase() === targetBrand ||
-        (Array.isArray(p.variants) &&
-          p.variants.some((v) => String(v.brand || '').toLowerCase() === targetBrand))
+          p.variants.some((v) => Number(v.listPrice || v.mrp) > 0))
       );
     });
 
@@ -825,9 +849,6 @@ export function StoreProvider({ children }) {
 
       if (hasVariants) {
         updatedVariants = p.variants.map((v) => {
-          if (targetBrand && String(v.brand || '').toLowerCase() !== targetBrand) {
-            return v;
-          }
           const vBase = Number(v.listPrice || v.mrp || 0);
           if (vBase <= 0) return v;
           const vUseBasic = Boolean(v.listPrice) && Boolean(rule.isBasicPlusGst);
@@ -886,7 +907,7 @@ export function StoreProvider({ children }) {
     setInventorySnapshots(snaps);
     showToast(
       `Updated prices for ${updates.length} item(s)${
-        rule.brand ? ` (${rule.brand})` : ''
+        rule.subSubCategory ? ` (${rule.subSubCategory})` : ''
       } in ${subCategoryName}!`
     );
   };
@@ -1210,6 +1231,7 @@ export function StoreProvider({ children }) {
     products,
     categoriesList,
     subCategoriesList,
+    subSubCategoriesList,
     storefrontMedia,
     pricingRules,
     orders,
@@ -1248,6 +1270,7 @@ export function StoreProvider({ children }) {
     selectedProductId,
     selectedCategory,
     selectedSubCategory,
+    selectedSubSubCategory,
     searchQuery,
     cartOpen,
     lastOrder,
@@ -1255,6 +1278,7 @@ export function StoreProvider({ children }) {
     setSearchQuery,
     setSelectedCategory,
     setSelectedSubCategory,
+    setSelectedSubSubCategory,
     navigate,
     loadInitialData,
     loadAdminOrders: loadAdminSuiteData,

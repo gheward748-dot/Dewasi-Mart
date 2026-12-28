@@ -13,8 +13,6 @@ const PLUMBING_SUB_PRESETS = [
   { name: 'Valves & Taps', label: 'Valves & Taps', purchaseDiscPct: '50', sellingDiscPct: '30' },
 ];
 
-const DEFAULT_BRANDS = ['Ashirvad', 'Astral', 'Prince', 'Supreme', 'Finolex'];
-
 export function calcPriceFromList({
   listPrice,
   discPct,
@@ -30,16 +28,17 @@ export function calcPriceFromList({
   return Math.round(finalVal);
 }
 
-export function getRuleKey(category, subCategory, brand = '') {
-  const b = String(brand || '').trim().toLowerCase();
-  return b
-    ? `${String(category || '').trim()}::${String(subCategory || '').trim()}::${b}`
+export function getRuleKey(category, subCategory, subSubCategory = '') {
+  const ss = String(subSubCategory || '').trim().toLowerCase();
+  return ss
+    ? `${String(category || '').trim()}::${String(subCategory || '').trim()}::${ss}`
     : `${String(category || '').trim()}::${String(subCategory || '').trim()}`;
 }
 
 export default function PlumbingPricingModal({
   categoriesList = [],
   subCategoriesList = [],
+  subSubCategoriesList = [],
   products = [],
   pricingRules = {},
   aiSettings = {},
@@ -58,22 +57,9 @@ export default function PlumbingPricingModal({
     return found?.name || categoriesList[0]?.name || 'Plumbing and pipes';
   }, [categoriesList]);
 
-  const discoveredBrands = useMemo(() => {
-    const set = new Set(DEFAULT_BRANDS);
-    products.forEach((p) => {
-      if (p.brand) set.add(String(p.brand).trim());
-      (p.variants || []).forEach((v) => {
-        if (v?.brand) set.add(String(v.brand).trim());
-      });
-    });
-    return Array.from(set).filter(Boolean);
-  }, [products]);
-
   const [tab, setTab] = useState('rules'); // 'rules' | 'pdf' | 'bulk'
   const [selectedCat, setSelectedCat] = useState(defaultPlumbingCat);
-  const [brandsList, setBrandsList] = useState(discoveredBrands);
-  const [selectedBrand, setSelectedBrand] = useState(''); // '' = Default / All
-  const [customBrandInput, setCustomBrandInput] = useState('');
+  const [selectedSubSub, setSelectedSubSub] = useState(''); // '' = Default / All
 
   const [rulesDraft, setRulesDraft] = useState(() => ({ ...(pricingRules || {}) }));
   const [savingRules, setSavingRules] = useState(false);
@@ -85,21 +71,35 @@ export default function PlumbingPricingModal({
     [subCategoriesList, selectedCat]
   );
 
-  // PDF Brand Price List Import State
-  const [pdfBrand, setPdfBrand] = useState(discoveredBrands[0] || 'Astral');
+  const categorySubSubs = useMemo(() => {
+    const set = new Map();
+    subSubCategoriesList
+      .filter((ss) => ss.parentCategory === selectedCat)
+      .forEach((ss) => set.set(ss.name.toLowerCase(), ss.name));
+    products
+      .filter((p) => p.category === selectedCat && p.subSubCategory)
+      .forEach((p) => {
+        const val = String(p.subSubCategory).trim();
+        if (val && !set.has(val.toLowerCase())) set.set(val.toLowerCase(), val);
+      });
+    return Array.from(set.values());
+  }, [subSubCategoriesList, products, selectedCat]);
+
+  // PDF Price List Import State
   const [pdfSubCat, setPdfSubCat] = useState(
     () => subCategoriesList.find((s) => s.parentCategory === defaultPlumbingCat)?.name || ''
   );
+  const [pdfSubSub, setPdfSubSub] = useState('');
   const [pdfHint, setPdfHint] = useState('');
   const [pdfRows, setPdfRows] = useState([]);
   const [readingPdf, setReadingPdf] = useState(false);
   const [savingPdf, setSavingPdf] = useState(false);
 
   // Bulk Manual Add State
-  const [bulkBrand, setBulkBrand] = useState(discoveredBrands[0] || 'Ashirvad');
   const [bulkSubCat, setBulkSubCat] = useState(
     () => subCategoriesList.find((s) => s.parentCategory === defaultPlumbingCat)?.name || ''
   );
+  const [bulkSubSub, setBulkSubSub] = useState('');
   const [bulkRows, setBulkRows] = useState([
     { name: '', unit: '1/2"', listPrice: '', stock: '10' },
     { name: '', unit: '3/4"', listPrice: '', stock: '10' },
@@ -117,9 +117,9 @@ export default function PlumbingPricingModal({
     ? bulkSubCat
     : categorySubs[0]?.name || '';
 
-  const getRuleFor = (cat, sub, brand = '') => {
-    const brandKey = brand ? getRuleKey(cat, sub, brand) : null;
-    if (brandKey && rulesDraft[brandKey]) return rulesDraft[brandKey];
+  const getRuleFor = (cat, sub, subSub = '') => {
+    const ssKey = subSub ? getRuleKey(cat, sub, subSub) : null;
+    if (ssKey && rulesDraft[ssKey]) return rulesDraft[ssKey];
     const baseKey = getRuleKey(cat, sub);
     if (rulesDraft[baseKey]) return rulesDraft[baseKey];
     const preset = PLUMBING_SUB_PRESETS.find(
@@ -133,25 +133,13 @@ export default function PlumbingPricingModal({
     };
   };
 
-  const updateRuleField = (cat, sub, field, value, brand = '') => {
-    const key = getRuleKey(cat, sub, brand);
-    const cur = getRuleFor(cat, sub, brand);
+  const updateRuleField = (cat, sub, field, value, subSub = '') => {
+    const key = getRuleKey(cat, sub, subSub);
+    const cur = getRuleFor(cat, sub, subSub);
     setRulesDraft((prev) => ({
       ...prev,
       [key]: { ...cur, [field]: value },
     }));
-  };
-
-  const handleAddBrandName = () => {
-    const clean = customBrandInput.trim();
-    if (!clean) return;
-    if (!brandsList.some((b) => b.toLowerCase() === clean.toLowerCase())) {
-      setBrandsList((prev) => [...prev, clean]);
-    }
-    setSelectedBrand(clean);
-    setPdfBrand(clean);
-    setBulkBrand(clean);
-    setCustomBrandInput('');
   };
 
   const handleAddPresetSubCategories = async () => {
@@ -190,23 +178,17 @@ export default function PlumbingPricingModal({
   };
 
   const handleApplyToExisting = async (subName) => {
-    const rule = getRuleFor(selectedCat, subName, selectedBrand);
+    const rule = getRuleFor(selectedCat, subName, selectedSubSub);
     const matching = products.filter((p) => {
       if (p.category !== selectedCat || p.subCategory !== subName) return false;
-      if (!selectedBrand) return true;
-      return (
-        String(p.brand || '').toLowerCase() === selectedBrand.toLowerCase() ||
-        (Array.isArray(p.variants) &&
-          p.variants.some(
-            (v) => String(v.brand || '').toLowerCase() === selectedBrand.toLowerCase()
-          ))
-      );
+      if (!selectedSubSub) return true;
+      return String(p.subSubCategory || '').toLowerCase() === selectedSubSub.toLowerCase();
     });
 
     if (matching.length === 0) {
       showToast(
         `No existing items found under "${subName}"${
-          selectedBrand ? ` for brand "${selectedBrand}"` : ''
+          selectedSubSub ? ` (${selectedSubSub})` : ''
         }.`
       );
       return;
@@ -215,7 +197,7 @@ export default function PlumbingPricingModal({
     if (
       !window.confirm(
         `Recalculate Purchase Cost (${rule.purchaseDiscPct}% off) & Selling Price (${rule.sellingDiscPct}% off) for ${
-          selectedBrand || 'all items'
+          selectedSubSub || 'all items'
         } in "${subName}" (${matching.length} product(s))?`
       )
     ) {
@@ -227,17 +209,17 @@ export default function PlumbingPricingModal({
       await onSavePricingRules(rulesDraft);
       await onApplyDiscountsToSubCategory(selectedCat, subName, {
         ...rule,
-        brand: selectedBrand,
+        subSubCategory: selectedSubSub,
       });
     } finally {
       setApplyingKey('');
     }
   };
 
-  const pdfRule = getRuleFor(selectedCat, activePdfSub, pdfBrand);
-  const bulkRule = getRuleFor(selectedCat, activeBulkSub, bulkBrand);
+  const pdfRule = getRuleFor(selectedCat, activePdfSub, pdfSubSub);
+  const bulkRule = getRuleFor(selectedCat, activeBulkSub, bulkSubSub);
 
-  const handleUploadBrandPdf = async (e) => {
+  const handleUploadPriceListPdf = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
@@ -247,17 +229,13 @@ export default function PlumbingPricingModal({
       onOpenAiSettings?.();
       return;
     }
-    if (!pdfBrand.trim()) {
-      showToast('Enter or select the Brand Name first.');
-      return;
-    }
 
     setReadingPdf(true);
     try {
       const parsed = await aiService.parseBrandPriceListPdf({
         apiKey: aiSettings.geminiApiKey,
         file,
-        brandName: pdfBrand.trim(),
+        brandName: pdfSubSub.trim() || 'Company',
         subCategory: activePdfSub,
         sectionHint: pdfHint.trim(),
         products,
@@ -269,15 +247,22 @@ export default function PlumbingPricingModal({
         return;
       }
 
+      const prefix = pdfSubSub.trim() ? `${pdfSubSub.trim()} ` : '';
       setPdfRows(
         items.map((it, idx) => {
-          const matchedProd = it.matchedProductId
+          const similarProd = it.matchedProductId
             ? products.find((p) => p.id === it.matchedProductId) || null
             : null;
+          const cleanFit = String(it.fittingName || 'Plumbing Fitting').trim();
+          const finalName =
+            prefix && !cleanFit.toLowerCase().startsWith(prefix.trim().toLowerCase())
+              ? `${prefix}${cleanFit}`
+              : cleanFit;
+
           return {
             _id: `pdf-row-${Date.now()}-${idx}`,
-            matchedProductId: matchedProd ? matchedProd.id : '__NEW__',
-            fittingName: matchedProd ? matchedProd.name : it.fittingName || 'Plumbing Fitting',
+            photoFromId: similarProd ? similarProd.id : '',
+            fittingName: finalName,
             unit: it.unit || '1/2"',
             listPrice: String(Number(it.listPrice) || 0),
             stock: '10',
@@ -285,7 +270,7 @@ export default function PlumbingPricingModal({
         })
       );
       showToast(
-        `AI extracted ${items.length} item(s) for ${pdfBrand.trim()}! Review matches below and Save.`
+        `AI extracted ${items.length} item(s)! Similar product photos matched automatically.`
       );
     } catch (err) {
       showToast(err.message || 'Could not read price list PDF.');
@@ -300,15 +285,14 @@ export default function PlumbingPricingModal({
       (r) => r.fittingName.trim() && r.unit.trim() && Number(r.listPrice) > 0
     );
     if (validRows.length === 0) {
-      showToast('No valid rows with Fitting Name, Size & List Price to save.');
+      showToast('No valid rows with Product Name, Size & List Price to save.');
       return;
     }
 
-    const brandClean = pdfBrand.trim();
-    const productUpdatesMap = new Map();
-    const newFittingsMap = new Map();
+    const subSubClean = pdfSubSub.trim();
+    const groupedMap = new Map();
 
-    const makeVariantObj = (row, existingVariant = null) => {
+    validRows.forEach((row) => {
       const listNum = Number(row.listPrice);
       const mrpWithGst = pdfRule.isBasicPlusGst
         ? Math.round(listNum * (1 + (Number(pdfRule.gstPct) || 18) / 100))
@@ -329,78 +313,30 @@ export default function PlumbingPricingModal({
         })
       );
 
-      return {
-        id: existingVariant?.id || `var-${Date.now()}-${Math.floor(Math.random() * 100000)}`,
-        brand: brandClean,
+      const key = row.fittingName.trim().toLowerCase();
+      if (!groupedMap.has(key)) {
+        const photoSrc = row.photoFromId
+          ? products.find((p) => p.id === row.photoFromId) || null
+          : null;
+        groupedMap.set(key, {
+          name: row.fittingName.trim(),
+          imageUrl: photoSrc?.imageUrl || '',
+          description: photoSrc?.description || '',
+          variants: [],
+        });
+      }
+      groupedMap.get(key).variants.push({
+        id: `var-${Date.now()}-${Math.floor(Math.random() * 100000)}`,
         unit: row.unit.trim(),
         listPrice: listNum,
         purchasePrice: buyPrice,
         price: sellPrice,
         mrp: Math.max(sellPrice, mrpWithGst),
-        stock: existingVariant
-          ? Number(existingVariant.stock ?? 0)
-          : Math.max(0, Math.floor(Number(row.stock) || 0)),
-      };
-    };
-
-    validRows.forEach((row) => {
-      if (row.matchedProductId && row.matchedProductId !== '__NEW__') {
-        const baseProd =
-          productUpdatesMap.get(row.matchedProductId) ||
-          products.find((p) => p.id === row.matchedProductId);
-        if (!baseProd) return;
-
-        // Preserve any existing single-variant details into variants array if this product had no variants yet
-        let nextVariants = Array.isArray(baseProd.variants) ? [...baseProd.variants] : [];
-        if (nextVariants.length === 0 && baseProd.unit && Number(baseProd.price) > 0) {
-          nextVariants.push({
-            id: `var-orig-${baseProd.id}`,
-            brand: baseProd.brand || 'Standard',
-            unit: baseProd.unit,
-            listPrice: baseProd.listPrice || baseProd.mrp || baseProd.price,
-            purchasePrice: Number(baseProd.purchasePrice || 0),
-            price: Number(baseProd.price),
-            mrp: Number(baseProd.mrp || baseProd.price),
-            stock: Number(baseProd.stock || 0),
-          });
-        }
-
-        const existingIdx = nextVariants.findIndex(
-          (v) =>
-            String(v.brand || '').toLowerCase() === brandClean.toLowerCase() &&
-            String(v.unit || '').toLowerCase() === row.unit.trim().toLowerCase()
-        );
-
-        if (existingIdx !== -1) {
-          nextVariants[existingIdx] = makeVariantObj(row, nextVariants[existingIdx]);
-        } else {
-          nextVariants.push(makeVariantObj(row, null));
-        }
-
-        const lowest = [...nextVariants].sort((a, b) => Number(a.price) - Number(b.price))[0];
-        const totalStock = nextVariants.reduce((s, v) => s + Math.max(0, Number(v.stock) || 0), 0);
-
-        productUpdatesMap.set(baseProd.id, {
-          ...baseProd,
-          variants: nextVariants,
-          price: Number(lowest?.price || baseProd.price),
-          mrp: Number(lowest?.mrp || baseProd.mrp),
-          purchasePrice: Number(lowest?.purchasePrice || baseProd.purchasePrice || 0),
-          stock: totalStock,
-        });
-      } else {
-        const key = row.fittingName.trim().toLowerCase();
-        if (!newFittingsMap.has(key)) {
-          newFittingsMap.set(key, {
-            name: row.fittingName.trim(),
-            variants: [],
-          });
-        }
-        newFittingsMap.get(key).variants.push(makeVariantObj(row, null));
-      }
+        stock: Math.max(0, Math.floor(Number(row.stock) || 0)),
+      });
     });
 
-    const newProducts = Array.from(newFittingsMap.values()).map((grp, idx) => {
+    const newProducts = Array.from(groupedMap.values()).map((grp, idx) => {
       const lowest = [...grp.variants].sort((a, b) => Number(a.price) - Number(b.price))[0];
       const totalStock = grp.variants.reduce((s, v) => s + Math.max(0, Number(v.stock) || 0), 0);
       return {
@@ -409,6 +345,7 @@ export default function PlumbingPricingModal({
         name: grp.name,
         category: selectedCat,
         subCategory: activePdfSub,
+        subSubCategory: subSubClean,
         unit: lowest.unit,
         listPrice: lowest.listPrice,
         mrp: lowest.mrp,
@@ -420,23 +357,19 @@ export default function PlumbingPricingModal({
         stock: totalStock,
         variants: grp.variants,
         badge: '',
-        imageUrl: '',
+        imageUrl: grp.imageUrl,
         featured: false,
         bestseller: false,
-        description: `${activePdfSub || selectedCat} fitting available across brands & sizes at Dewasi Mart.`,
+        description: grp.description || `${activePdfSub || selectedCat} item at Dewasi Mart.`,
         specs: {},
       };
     });
 
-    const allToSave = [...Array.from(productUpdatesMap.values()), ...newProducts];
-
     setSavingPdf(true);
     try {
       await onSavePricingRules(rulesDraft);
-      await onBulkAddProducts(allToSave);
-      showToast(
-        `Saved ${brandClean}: updated ${productUpdatesMap.size} existing product(s) & created ${newProducts.length} new product(s)!`
-      );
+      await onBulkAddProducts(newProducts);
+      showToast(`Created ${newProducts.length} product(s) cleanly!`);
       setPdfRows([]);
       onClose();
     } finally {
@@ -498,7 +431,7 @@ export default function PlumbingPricingModal({
       return;
     }
 
-    const brandClean = bulkBrand.trim();
+    const subSubClean = bulkSubSub.trim();
     const groupedMap = new Map();
 
     validRows.forEach((r) => {
@@ -528,7 +461,6 @@ export default function PlumbingPricingModal({
       }
       groupedMap.get(key).variants.push({
         id: `var-${Date.now()}-${Math.floor(Math.random() * 100000)}`,
-        brand: brandClean,
         unit: r.unit.trim() || '1 Piece',
         listPrice: listNum,
         purchasePrice: buyPrice,
@@ -547,6 +479,7 @@ export default function PlumbingPricingModal({
         name: grp.name,
         category: selectedCat,
         subCategory: activeBulkSub,
+        subSubCategory: subSubClean,
         unit: lowest.unit,
         listPrice: lowest.listPrice,
         mrp: lowest.mrp,
@@ -618,10 +551,10 @@ export default function PlumbingPricingModal({
         >
           <div>
             <h2 style={{ fontSize: '1.22rem' }}>
-              Plumbing Brand Discounts &amp; Price List PDF Importer
+              Plumbing Discounts &amp; Price List PDF Importer
             </h2>
             <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-              Set separate Purchase &amp; Selling Discounts per Brand, or upload a Brand PDF to auto-match &amp; add sizes to existing items
+              Set different discounts per Sub-Category / Company, or upload a Price List PDF &amp; copy photos automatically
             </span>
           </div>
           <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
@@ -629,7 +562,6 @@ export default function PlumbingPricingModal({
           </button>
         </div>
 
-        {/* Category Selector + Tabs */}
         <div
           style={{
             display: 'flex',
@@ -646,14 +578,14 @@ export default function PlumbingPricingModal({
               className={`btn btn-sm ${tab === 'rules' ? 'btn-primary' : 'btn-secondary'}`}
               onClick={() => setTab('rules')}
             >
-              1. Brand Discount Rules
+              1. Discount Rules
             </button>
             <button
               type="button"
               className={`btn btn-sm ${tab === 'pdf' ? 'btn-primary' : 'btn-secondary'}`}
               onClick={() => setTab('pdf')}
             >
-              2. Upload Brand Price List PDF (AI)
+              2. Upload Price List PDF (AI)
             </button>
             <button
               type="button"
@@ -669,7 +601,10 @@ export default function PlumbingPricingModal({
             <select
               className="select-control"
               value={selectedCat}
-              onChange={(e) => setSelectedCat(e.target.value)}
+              onChange={(e) => {
+                setSelectedCat(e.target.value);
+                setSelectedSubSub('');
+              }}
             >
               {categoriesList.map((c) => (
                 <option key={c.id} value={c.name}>
@@ -708,30 +643,7 @@ export default function PlumbingPricingModal({
             </button>
           </div>
         ) : (
-          <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginBottom: '10px' }}>
-            <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
-              <input
-                className="input-control"
-                style={{ width: '165px', padding: '5px 8px', fontSize: '0.8rem' }}
-                placeholder="+ Add Brand (e.g. Birla)"
-                value={customBrandInput}
-                onChange={(e) => setCustomBrandInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleAddBrandName();
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={handleAddBrandName}
-              >
-                + Add Brand
-              </button>
-            </div>
-
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '10px' }}>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
@@ -743,49 +655,51 @@ export default function PlumbingPricingModal({
           </div>
         )}
 
-        {/* TAB 1: BRAND-WISE SUB-CATEGORY DISCOUNT RULES */}
+        {/* TAB 1: SUB-CATEGORY & SUB-SUB-CATEGORY DISCOUNT RULES */}
         {tab === 'rules' && categorySubs.length > 0 && (
           <>
-            <div
-              style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                gap: '6px',
-                alignItems: 'center',
-                padding: '10px 12px',
-                background: 'var(--green-soft)',
-                border: '1px solid var(--green-border)',
-                borderRadius: '10px',
-                marginBottom: '12px',
-              }}
-            >
-              <strong style={{ fontSize: '0.84rem', color: 'var(--green-dark)', marginRight: '4px' }}>
-                Editing Discounts For Brand:
-              </strong>
-              <button
-                type="button"
-                className={`btn btn-sm ${selectedBrand === '' ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={() => setSelectedBrand('')}
+            {categorySubSubs.length > 0 && (
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: '6px',
+                  alignItems: 'center',
+                  padding: '10px 12px',
+                  background: 'var(--green-soft)',
+                  border: '1px solid var(--green-border)',
+                  borderRadius: '10px',
+                  marginBottom: '12px',
+                }}
               >
-                Default (All Brands)
-              </button>
-              {brandsList.map((b) => (
+                <strong style={{ fontSize: '0.84rem', color: 'var(--green-dark)', marginRight: '4px' }}>
+                  Sub-Sub-Category / Company:
+                </strong>
                 <button
-                  key={b}
                   type="button"
-                  className={`btn btn-sm ${selectedBrand === b ? 'btn-primary' : 'btn-secondary'}`}
-                  onClick={() => setSelectedBrand(b)}
+                  className={`btn btn-sm ${selectedSubSub === '' ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => setSelectedSubSub('')}
                 >
-                  {b}
+                  All / Default
                 </button>
-              ))}
-            </div>
+                {categorySubSubs.map((ss) => (
+                  <button
+                    key={ss}
+                    type="button"
+                    className={`btn btn-sm ${selectedSubSub === ss ? 'btn-primary' : 'btn-secondary'}`}
+                    onClick={() => setSelectedSubSub(ss)}
+                  >
+                    {ss}
+                  </button>
+                ))}
+              </div>
+            )}
 
             <div className="table-wrap" style={{ marginBottom: '14px' }}>
               <table className="data-table" style={{ minWidth: '720px' }}>
                 <thead>
                   <tr>
-                    <th>Sub-Category ({selectedBrand || 'Default'})</th>
+                    <th>Sub-Category {selectedSubSub ? `(${selectedSubSub})` : ''}</th>
                     <th>List Price Type</th>
                     <th>Purchase Disc %</th>
                     <th>Selling Disc %</th>
@@ -795,7 +709,7 @@ export default function PlumbingPricingModal({
                 </thead>
                 <tbody>
                   {categorySubs.map((sub) => {
-                    const rule = getRuleFor(selectedCat, sub.name, selectedBrand);
+                    const rule = getRuleFor(selectedCat, sub.name, selectedSubSub);
                     const sampleBuy = calcPriceFromList({
                       listPrice: 100,
                       discPct: rule.purchaseDiscPct,
@@ -810,14 +724,10 @@ export default function PlumbingPricingModal({
                     });
                     const itemCount = products.filter((p) => {
                       if (p.category !== selectedCat || p.subCategory !== sub.name) return false;
-                      if (!selectedBrand) return true;
+                      if (!selectedSubSub) return true;
                       return (
-                        String(p.brand || '').toLowerCase() === selectedBrand.toLowerCase() ||
-                        (Array.isArray(p.variants) &&
-                          p.variants.some(
-                            (v) =>
-                              String(v.brand || '').toLowerCase() === selectedBrand.toLowerCase()
-                          ))
+                        String(p.subSubCategory || '').toLowerCase() ===
+                        selectedSubSub.toLowerCase()
                       );
                     }).length;
 
@@ -826,7 +736,7 @@ export default function PlumbingPricingModal({
                         <td>
                           <strong>{sub.label || sub.name}</strong>
                           <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
-                            {itemCount} {selectedBrand || ''} product(s)
+                            {itemCount} item(s)
                           </div>
                         </td>
                         <td>
@@ -840,7 +750,7 @@ export default function PlumbingPricingModal({
                                 sub.name,
                                 'isBasicPlusGst',
                                 e.target.value === 'basic',
-                                selectedBrand
+                                selectedSubSub
                               )
                             }
                           >
@@ -863,7 +773,7 @@ export default function PlumbingPricingModal({
                                 sub.name,
                                 'purchaseDiscPct',
                                 e.target.value,
-                                selectedBrand
+                                selectedSubSub
                               )
                             }
                           />
@@ -883,7 +793,7 @@ export default function PlumbingPricingModal({
                                 sub.name,
                                 'sellingDiscPct',
                                 e.target.value,
-                                selectedBrand
+                                selectedSubSub
                               )
                             }
                           />
@@ -899,9 +809,7 @@ export default function PlumbingPricingModal({
                             disabled={applyingKey === sub.name || itemCount === 0}
                             onClick={() => handleApplyToExisting(sub.name)}
                           >
-                            {applyingKey === sub.name
-                              ? 'Updating...'
-                              : `Recalc ${selectedBrand || 'All'}`}
+                            {applyingKey === sub.name ? 'Updating...' : 'Recalc'}
                           </button>
                         </td>
                       </tr>
@@ -921,13 +829,13 @@ export default function PlumbingPricingModal({
                 disabled={savingRules}
                 onClick={handleSaveRulesOnly}
               >
-                {savingRules ? 'Saving...' : 'Save Brand Discount Rules'}
+                {savingRules ? 'Saving...' : 'Save Discount Rules'}
               </button>
             </div>
           </>
         )}
 
-        {/* TAB 2: UPLOAD BRAND PRICE LIST PDF (AI) */}
+        {/* TAB 2: UPLOAD PRICE LIST PDF (AI) */}
         {tab === 'pdf' && categorySubs.length > 0 && (
           <form onSubmit={handleSavePdfToCatalog}>
             <div
@@ -940,20 +848,6 @@ export default function PlumbingPricingModal({
               }}
             >
               <div className="form-grid" style={{ marginBottom: '10px' }}>
-                <div className="form-field">
-                  <label>Brand Name *</label>
-                  <select
-                    className="select-control"
-                    value={pdfBrand}
-                    onChange={(e) => setPdfBrand(e.target.value)}
-                  >
-                    {brandsList.map((b) => (
-                      <option key={b} value={b}>
-                        {b}
-                      </option>
-                    ))}
-                  </select>
-                </div>
                 <div className="form-field">
                   <label>Sub-Category *</label>
                   <select
@@ -969,7 +863,22 @@ export default function PlumbingPricingModal({
                   </select>
                 </div>
                 <div className="form-field">
-                  <label>{pdfBrand} Purchase Disc %</label>
+                  <label>Sub-Sub-Category / Company (optional)</label>
+                  <input
+                    list="subsub-options-pdf"
+                    className="input-control"
+                    placeholder="e.g., King or type company name"
+                    value={pdfSubSub}
+                    onChange={(e) => setPdfSubSub(e.target.value)}
+                  />
+                  <datalist id="subsub-options-pdf">
+                    {categorySubSubs.map((ss) => (
+                      <option key={ss} value={ss} />
+                    ))}
+                  </datalist>
+                </div>
+                <div className="form-field">
+                  <label>Purchase Disc %</label>
                   <input
                     type="number"
                     min="0"
@@ -983,13 +892,13 @@ export default function PlumbingPricingModal({
                         activePdfSub,
                         'purchaseDiscPct',
                         e.target.value,
-                        pdfBrand
+                        pdfSubSub
                       )
                     }
                   />
                 </div>
                 <div className="form-field">
-                  <label>{pdfBrand} Selling Disc %</label>
+                  <label>Selling Disc %</label>
                   <input
                     type="number"
                     min="0"
@@ -1003,7 +912,7 @@ export default function PlumbingPricingModal({
                         activePdfSub,
                         'sellingDiscPct',
                         e.target.value,
-                        pdfBrand
+                        pdfSubSub
                       )
                     }
                   />
@@ -1019,7 +928,7 @@ export default function PlumbingPricingModal({
                         activePdfSub,
                         'isBasicPlusGst',
                         e.target.value === 'basic',
-                        pdfBrand
+                        pdfSubSub
                       )
                     }
                   >
@@ -1031,7 +940,7 @@ export default function PlumbingPricingModal({
                   <label>PDF Section Filter (optional)</label>
                   <input
                     className="input-control"
-                    placeholder="e.g., CPVC Fittings only (if PDF has many pages)"
+                    placeholder="e.g., CPVC Fittings only"
                     value={pdfHint}
                     onChange={(e) => setPdfHint(e.target.value)}
                   />
@@ -1040,17 +949,17 @@ export default function PlumbingPricingModal({
 
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', justifyContent: 'space-between' }}>
                 <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                  AI matches items to your existing fittings automatically so photos &amp; details are shared across brands!
+                  AI creates clean products in <strong>{pdfSubSub || activePdfSub}</strong> and copies photos from matching items automatically!
                 </span>
                 <label
                   className="btn btn-primary btn-sm"
                   style={{ cursor: readingPdf ? 'wait' : 'pointer' }}
                 >
-                  {readingPdf ? 'AI Reading Price List...' : `Upload ${pdfBrand} Price List PDF / Photo`}
+                  {readingPdf ? 'AI Reading Price List...' : 'Upload Price List PDF / Photo'}
                   <input
                     type="file"
                     accept="application/pdf,image/*"
-                    onChange={handleUploadBrandPdf}
+                    onChange={handleUploadPriceListPdf}
                     disabled={readingPdf}
                     style={{ display: 'none' }}
                   />
@@ -1064,7 +973,7 @@ export default function PlumbingPricingModal({
                   <table className="data-table" style={{ minWidth: '700px' }}>
                     <thead>
                       <tr>
-                        <th>Attach to Existing Photo / New Item</th>
+                        <th>New Product Name &amp; Auto-Copied Photo</th>
                         <th>Size</th>
                         <th>List ₹</th>
                         <th>Buy ₹ ({pdfRule.purchaseDiscPct}%)</th>
@@ -1092,58 +1001,39 @@ export default function PlumbingPricingModal({
                         return (
                           <tr key={row._id}>
                             <td>
-                              <select
-                                className="select-control"
-                                style={{
-                                  padding: '4px 6px',
-                                  fontSize: '0.78rem',
-                                  maxWidth: '220px',
-                                  marginBottom: '4px',
-                                  borderColor:
-                                    row.matchedProductId !== '__NEW__'
-                                      ? 'var(--green)'
-                                      : 'var(--amber)',
-                                }}
-                                value={row.matchedProductId}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  const picked = products.find((p) => p.id === val);
+                              <input
+                                className="input-control"
+                                style={{ padding: '4px 7px', fontSize: '0.82rem', fontWeight: 600, marginBottom: '4px' }}
+                                value={row.fittingName}
+                                onChange={(e) =>
                                   setPdfRows((prev) =>
                                     prev.map((r, i) =>
-                                      i === idx
-                                        ? {
-                                            ...r,
-                                            matchedProductId: val,
-                                            fittingName: picked ? picked.name : r.fittingName,
-                                          }
-                                        : r
+                                      i === idx ? { ...r, fittingName: e.target.value } : r
                                     )
-                                  );
-                                }}
+                                  )
+                                }
+                              />
+                              <select
+                                className="select-control"
+                                style={{ padding: '3px 6px', fontSize: '0.74rem', maxWidth: '220px' }}
+                                value={row.photoFromId}
+                                onChange={(e) =>
+                                  setPdfRows((prev) =>
+                                    prev.map((r, i) =>
+                                      i === idx ? { ...r, photoFromId: e.target.value } : r
+                                    )
+                                  )
+                                }
                               >
-                                <option value="__NEW__">+ Create New Product (Reuse by Name)</option>
+                                <option value="">No photo copied</option>
                                 {products
-                                  .filter((p) => p.category === selectedCat)
+                                  .filter((p) => p.category === selectedCat && p.imageUrl)
                                   .map((p) => (
                                     <option key={p.id} value={p.id}>
-                                      Match Existing: {p.name}
+                                      Copy photo: {p.name}
                                     </option>
                                   ))}
                               </select>
-                              {row.matchedProductId === '__NEW__' && (
-                                <input
-                                  className="input-control"
-                                  style={{ padding: '4px 7px', fontSize: '0.8rem' }}
-                                  value={row.fittingName}
-                                  onChange={(e) =>
-                                    setPdfRows((prev) =>
-                                      prev.map((r, i) =>
-                                        i === idx ? { ...r, fittingName: e.target.value } : r
-                                      )
-                                    )
-                                  }
-                                />
-                              )}
                             </td>
                             <td>
                               <input
@@ -1222,7 +1112,7 @@ export default function PlumbingPricingModal({
                   <button type="submit" className="btn btn-primary" disabled={savingPdf}>
                     {savingPdf
                       ? 'Saving to Catalog...'
-                      : `Save ${pdfRows.length} ${pdfBrand} Variant(s) to Store`}
+                      : `Save ${pdfRows.length} Row(s) to Store`}
                   </button>
                 </div>
               </>
@@ -1230,7 +1120,7 @@ export default function PlumbingPricingModal({
           </form>
         )}
 
-        {/* TAB 3: BULK MANUAL ADD PLUMBING ITEMS */}
+        {/* TAB 3: BULK MANUAL ADD */}
         {tab === 'bulk' && categorySubs.length > 0 && (
           <form onSubmit={handleSaveBulkItems}>
             <div
@@ -1246,21 +1136,7 @@ export default function PlumbingPricingModal({
                 marginBottom: '12px',
               }}
             >
-              <div className="form-field" style={{ width: '140px' }}>
-                <label>Brand *</label>
-                <select
-                  className="select-control"
-                  value={bulkBrand}
-                  onChange={(e) => setBulkBrand(e.target.value)}
-                >
-                  {brandsList.map((b) => (
-                    <option key={b} value={b}>
-                      {b}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="form-field" style={{ flex: '1 1 180px' }}>
+              <div className="form-field" style={{ flex: '1 1 170px' }}>
                 <label>Sub-Category *</label>
                 <select
                   className="select-control"
@@ -1273,6 +1149,21 @@ export default function PlumbingPricingModal({
                     </option>
                   ))}
                 </select>
+              </div>
+              <div className="form-field" style={{ width: '165px' }}>
+                <label>Sub-Sub-Cat / Company</label>
+                <input
+                  list="subsub-options-bulk"
+                  className="input-control"
+                  placeholder="Optional (e.g. King)"
+                  value={bulkSubSub}
+                  onChange={(e) => setBulkSubSub(e.target.value)}
+                />
+                <datalist id="subsub-options-bulk">
+                  {categorySubSubs.map((ss) => (
+                    <option key={ss} value={ss} />
+                  ))}
+                </datalist>
               </div>
               <div className="form-field" style={{ width: '120px' }}>
                 <label>Purchase Disc %</label>
@@ -1289,7 +1180,7 @@ export default function PlumbingPricingModal({
                       activeBulkSub,
                       'purchaseDiscPct',
                       e.target.value,
-                      bulkBrand
+                      bulkSubSub
                     )
                   }
                 />
@@ -1309,7 +1200,7 @@ export default function PlumbingPricingModal({
                       activeBulkSub,
                       'sellingDiscPct',
                       e.target.value,
-                      bulkBrand
+                      bulkSubSub
                     )
                   }
                 />
@@ -1325,7 +1216,7 @@ export default function PlumbingPricingModal({
                       activeBulkSub,
                       'isBasicPlusGst',
                       e.target.value === 'basic',
-                      bulkBrand
+                      bulkSubSub
                     )
                   }
                 >
@@ -1337,7 +1228,7 @@ export default function PlumbingPricingModal({
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
               <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-                Rows with the same <strong>Item Name</strong> auto-group into 1 product with multiple sizes for <strong>{bulkBrand}</strong>!
+                Rows with the same <strong>Item Name</strong> auto-group into 1 product with multiple sizes!
               </span>
               <button
                 type="button"
@@ -1506,7 +1397,7 @@ export default function PlumbingPricingModal({
                   Cancel
                 </button>
                 <button type="submit" className="btn btn-primary" disabled={savingBulk}>
-                  {savingBulk ? 'Saving to Cloud...' : `Save ${bulkBrand} Items`}
+                  {savingBulk ? 'Saving to Cloud...' : 'Save Items to Store'}
                 </button>
               </div>
             </div>

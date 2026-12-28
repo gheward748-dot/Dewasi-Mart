@@ -34,40 +34,35 @@ export function groupCatalogProducts(products = []) {
     if (explicitVariants.length > 0) {
       const sorted = [...explicitVariants].sort((a, b) => Number(a.price) - Number(b.price));
       const primary = sorted[0];
-      const options = sorted.map((v) => {
-        const brand = String(v.brand || product.brand || '').trim();
-        const displayLabel = brand ? `${brand} • ${v.unit}` : v.unit;
-        return {
-          optionKey: `${product.id}__${v.id}`,
-          productId: product.id,
-          variantId: v.id,
-          brand,
-          label: v.unit,
-          displayLabel,
+      const options = sorted.map((v) => ({
+        optionKey: `${product.id}__${v.id}`,
+        productId: product.id,
+        variantId: v.id,
+        brand: '',
+        label: v.unit,
+        displayLabel: v.unit,
+        price: Number(v.price),
+        mrp: Number(v.mrp) || Number(v.price),
+        product: {
+          ...product,
           price: Number(v.price),
           mrp: Number(v.mrp) || Number(v.price),
-          product: {
-            ...product,
-            price: Number(v.price),
-            mrp: Number(v.mrp) || Number(v.price),
-            unit: displayLabel,
-          },
-        };
-      });
+          unit: v.unit,
+        },
+      }));
 
-      const brands = Array.from(new Set(options.map((o) => o.brand).filter(Boolean)));
       const sizes = Array.from(new Set(options.map((o) => o.label).filter(Boolean)));
 
       result.push({
         groupKey: `var-${product.id}`,
         baseName: product.name,
-        brands,
+        brands: [],
         sizes,
         primaryProduct: {
           ...product,
           price: Number(primary.price),
           mrp: Number(primary.mrp) || Number(primary.price),
-          unit: primary.brand ? `${primary.brand} • ${primary.unit}` : primary.unit,
+          unit: primary.unit,
         },
         options,
       });
@@ -77,7 +72,7 @@ export function groupCatalogProducts(products = []) {
     const { baseName, packLabel } = extractPackInfo(product.name, product.unit);
     const key = `${(product.category || '').toLowerCase()}::${(
       product.subCategory || ''
-    ).toLowerCase()}::${baseName.toLowerCase()}`;
+    ).toLowerCase()}::${(product.subSubCategory || '').toLowerCase()}::${baseName.toLowerCase()}`;
 
     if (!autoGroupMap.has(key)) {
       const entry = {
@@ -104,12 +99,11 @@ export function groupCatalogProducts(products = []) {
     const lowestPriced = sorted[0].product;
 
     if (sorted.length === 1) {
-      const brand = String(lowestPriced.brand || '').trim();
       const label = lowestPriced.unit || sorted[0].packLabel;
       return {
         groupKey: item.groupKey,
         baseName: lowestPriced.name,
-        brands: brand ? [brand] : [],
+        brands: [],
         sizes: [label],
         primaryProduct: lowestPriced,
         options: [
@@ -117,9 +111,9 @@ export function groupCatalogProducts(products = []) {
             optionKey: lowestPriced.id,
             productId: lowestPriced.id,
             variantId: null,
-            brand,
+            brand: '',
             label,
-            displayLabel: brand ? `${brand} • ${label}` : label,
+            displayLabel: label,
             price: Number(lowestPriced.price),
             mrp: Number(lowestPriced.mrp) || Number(lowestPriced.price),
             product: lowestPriced,
@@ -129,28 +123,26 @@ export function groupCatalogProducts(products = []) {
     }
 
     const options = sorted.map(({ product, packLabel }) => {
-      const brand = String(product.brand || '').trim();
       const label = packLabel || product.unit;
       return {
         optionKey: product.id,
         productId: product.id,
         variantId: null,
-        brand,
+        brand: '',
         label,
-        displayLabel: brand ? `${brand} • ${label}` : label,
+        displayLabel: label,
         price: Number(product.price),
         mrp: Number(product.mrp) || Number(product.price),
         product,
       };
     });
 
-    const brands = Array.from(new Set(options.map((o) => o.brand).filter(Boolean)));
     const sizes = Array.from(new Set(options.map((o) => o.label).filter(Boolean)));
 
     return {
       groupKey: item.groupKey,
       baseName: item.baseName,
-      brands,
+      brands: [],
       sizes,
       primaryProduct: {
         ...lowestPriced,

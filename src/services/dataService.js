@@ -237,6 +237,31 @@ export const dataService = {
     return this.getProducts();
   },
 
+  async batchRenameSubSubCategory(subSubRenames = []) {
+    if (subSubRenames.length === 0) return this.getProducts();
+    const snap = await getDocs(collection(db, 'products'));
+    const batch = writeBatch(db);
+    let hasChanges = false;
+
+    snap.docs.forEach((d) => {
+      const data = d.data();
+      const match = subSubRenames.find(
+        (r) =>
+          r.parentCategory === data.category &&
+          (r.parentSubCategory === 'All' || r.parentSubCategory === data.subCategory) &&
+          r.oldName === data.subSubCategory
+      );
+      if (match) {
+        hasChanges = true;
+        batch.update(doc(db, 'products', d.id), { subSubCategory: match.newName });
+      }
+    });
+    if (hasChanges) {
+      await batch.commit();
+    }
+    return this.getProducts();
+  },
+
   async resetDemoCatalog() {
     const batch = writeBatch(db);
     INITIAL_DEMO_PRODUCTS.forEach((product) => {

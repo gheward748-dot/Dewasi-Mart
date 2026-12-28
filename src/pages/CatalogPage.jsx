@@ -11,12 +11,15 @@ export default function CatalogPage() {
     products,
     categoriesList,
     subCategoriesList,
+    subSubCategoriesList,
     storefrontMedia,
     loading,
     selectedCategory,
     setSelectedCategory,
     selectedSubCategory,
     setSelectedSubCategory,
+    selectedSubSubCategory,
+    setSelectedSubSubCategory,
     searchQuery,
     setSearchQuery,
   } = useStore();
@@ -54,9 +57,9 @@ export default function CatalogPage() {
     return map;
   }, [products, activeSubs, hasSubSidebar, selectedCategory, isPaintsView]);
 
-  const groupedProducts = useMemo(() => {
+  const productsInCatAndSub = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const filtered = products.filter((p) => {
+    return products.filter((p) => {
       const catMatch = selectedCategory === 'All' || p.category === selectedCategory;
       const productSub =
         p.subCategory || (isPaintsView ? inferPaintSubCategory(p) : '');
@@ -68,9 +71,66 @@ export default function CatalogPage() {
         !q ||
         p.name.toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q) ||
+        (p.subSubCategory || '').toLowerCase().includes(q) ||
         (p.description || '').toLowerCase().includes(q) ||
         (p.sku || '').toLowerCase().includes(q);
       return catMatch && subMatch && queryMatch;
+    });
+  }, [
+    products,
+    selectedCategory,
+    selectedSubCategory,
+    hasSubSidebar,
+    isPaintsView,
+    searchQuery,
+  ]);
+
+  const activeSubSubs = useMemo(() => {
+    if (selectedCategory === 'All') return [];
+    const configured = subSubCategoriesList.filter((ss) => {
+      if (ss.parentCategory !== selectedCategory) return false;
+      const pSub = ss.parentSubCategory || 'All';
+      return (
+        pSub === 'All' ||
+        selectedSubCategory === 'All' ||
+        pSub === selectedSubCategory
+      );
+    });
+
+    const map = new Map();
+    configured.forEach((ss) => {
+      map.set(ss.name.toLowerCase(), {
+        ...ss,
+        count: 0,
+      });
+    });
+
+    productsInCatAndSub.forEach((p) => {
+      const val = String(p.subSubCategory || '').trim();
+      if (!val) return;
+      const key = val.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          id: `auto-ss-${key}`,
+          name: val,
+          label: val,
+          imageUrl: '',
+          count: 0,
+        });
+      }
+      map.get(key).count += 1;
+    });
+
+    return Array.from(map.values());
+  }, [subSubCategoriesList, selectedCategory, selectedSubCategory, productsInCatAndSub]);
+
+  const groupedProducts = useMemo(() => {
+    const filtered = productsInCatAndSub.filter((p) => {
+      if (activeSubSubs.length === 0 || selectedSubSubCategory === 'All') return true;
+      return (
+        String(p.subSubCategory || '').trim().toLowerCase() ===
+        selectedSubSubCategory.trim().toLowerCase()
+      );
     });
 
     const groups = groupCatalogProducts(filtered);
@@ -86,15 +146,7 @@ export default function CatalogPage() {
         Number(Boolean(b.primaryProduct.featured)) -
         Number(Boolean(a.primaryProduct.featured))
     );
-  }, [
-    products,
-    selectedCategory,
-    selectedSubCategory,
-    hasSubSidebar,
-    isPaintsView,
-    searchQuery,
-    sortBy,
-  ]);
+  }, [productsInCatAndSub, activeSubSubs.length, selectedSubSubCategory, sortBy]);
 
   const headingTitle = hasSubSidebar
     ? selectedSubCategory === 'All'
@@ -116,7 +168,10 @@ export default function CatalogPage() {
               <button
                 type="button"
                 className={`subcat-btn ${selectedSubCategory === 'All' ? 'active' : ''}`}
-                onClick={() => setSelectedSubCategory('All')}
+                onClick={() => {
+                  setSelectedSubCategory('All');
+                  setSelectedSubSubCategory('All');
+                }}
               >
                 <div className="subcat-thumb">
                   {activeCategoryImg ? (
@@ -144,7 +199,10 @@ export default function CatalogPage() {
                     key={sub.id}
                     type="button"
                     className={`subcat-btn ${selectedSubCategory === sub.name ? 'active' : ''}`}
-                    onClick={() => setSelectedSubCategory(sub.name)}
+                    onClick={() => {
+                      setSelectedSubCategory(sub.name);
+                      setSelectedSubSubCategory('All');
+                    }}
                   >
                     <div className="subcat-thumb">
                       {subImg ? (
@@ -173,6 +231,7 @@ export default function CatalogPage() {
                 <h1 className="catalog-heading">{headingTitle}</h1>
                 <span className="catalog-count-sub">
                   {groupedProducts.length} product(s)
+                  {selectedSubSubCategory !== 'All' ? ` • ${selectedSubSubCategory}` : ''}
                   {searchQuery ? ` for "${searchQuery}"` : ''}
                 </span>
               </div>
@@ -185,6 +244,7 @@ export default function CatalogPage() {
                   onChange={(e) => {
                     setSelectedCategory(e.target.value);
                     setSelectedSubCategory('All');
+                    setSelectedSubSubCategory('All');
                   }}
                 >
                   <option value="All">All Categories</option>
@@ -206,7 +266,10 @@ export default function CatalogPage() {
                   <option value="price-desc">Price: High to Low</option>
                 </select>
 
-                {(selectedCategory !== 'All' || selectedSubCategory !== 'All' || searchQuery) && (
+                {(selectedCategory !== 'All' ||
+                  selectedSubCategory !== 'All' ||
+                  selectedSubSubCategory !== 'All' ||
+                  searchQuery) && (
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
@@ -214,6 +277,7 @@ export default function CatalogPage() {
                     onClick={() => {
                       setSelectedCategory('All');
                       setSelectedSubCategory('All');
+                      setSelectedSubSubCategory('All');
                       setSearchQuery('');
                     }}
                   >
@@ -222,6 +286,95 @@ export default function CatalogPage() {
                 )}
               </div>
             </div>
+
+            {/* Sub-Sub-Category / Company Logo Strip Right at the Top of Items */}
+            {activeSubSubs.length > 0 && (
+              <div
+                style={{
+                  display: 'flex',
+                  gap: '8px',
+                  overflowX: 'auto',
+                  paddingBottom: '10px',
+                  marginBottom: '10px',
+                  scrollbarWidth: 'none',
+                  WebkitOverflowScrolling: 'touch',
+                }}
+                aria-label="Companies and Sub-Sub-Categories"
+              >
+                <button
+                  type="button"
+                  onClick={() => setSelectedSubSubCategory('All')}
+                  style={{
+                    flexShrink: 0,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '7px',
+                    padding: '6px 12px',
+                    borderRadius: '10px',
+                    border:
+                      selectedSubSubCategory === 'All'
+                        ? '2px solid var(--green)'
+                        : '1px solid var(--border)',
+                    background:
+                      selectedSubSubCategory === 'All' ? 'var(--green-soft)' : '#ffffff',
+                    color:
+                      selectedSubSubCategory === 'All' ? 'var(--green-dark)' : 'var(--text)',
+                    fontSize: '0.82rem',
+                    fontWeight: selectedSubSubCategory === 'All' ? 700 : 600,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  <span>All ({productsInCatAndSub.length})</span>
+                </button>
+
+                {activeSubSubs.map((ss) => {
+                  const isActive =
+                    selectedSubSubCategory.toLowerCase() === ss.name.toLowerCase();
+                  return (
+                    <button
+                      key={ss.id}
+                      type="button"
+                      onClick={() => setSelectedSubSubCategory(ss.name)}
+                      style={{
+                        flexShrink: 0,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        padding: '5px 11px',
+                        borderRadius: '10px',
+                        border: isActive
+                          ? '2px solid var(--green)'
+                          : '1px solid var(--border)',
+                        background: isActive ? 'var(--green-soft)' : '#ffffff',
+                        color: isActive ? 'var(--green-dark)' : 'var(--text)',
+                        fontSize: '0.82rem',
+                        fontWeight: isActive ? 700 : 600,
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {ss.imageUrl && (
+                        <img
+                          src={ss.imageUrl}
+                          alt={ss.name}
+                          style={{
+                            width: '28px',
+                            height: '28px',
+                            objectFit: 'contain',
+                            borderRadius: '6px',
+                            background: '#ffffff',
+                            border: '1px solid var(--border)',
+                          }}
+                        />
+                      )}
+                      <span>
+                        {ss.label || ss.name}
+                        {ss.count > 0 ? ` (${ss.count})` : ''}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {loading ? (
               <div className="skeleton-grid">
@@ -233,7 +386,7 @@ export default function CatalogPage() {
               <div className="card-box" style={{ textAlign: 'center', padding: '40px 16px' }}>
                 <h3 style={{ marginBottom: '8px' }}>No matching products found</h3>
                 <p style={{ color: 'var(--text-muted)', marginBottom: '18px' }}>
-                  Try selecting another sub-category or clearing your search filter.
+                  Try selecting another company / sub-category or clearing your search filter.
                 </p>
                 <button
                   type="button"
@@ -241,6 +394,7 @@ export default function CatalogPage() {
                   onClick={() => {
                     setSelectedCategory('All');
                     setSelectedSubCategory('All');
+                    setSelectedSubSubCategory('All');
                     setSearchQuery('');
                   }}
                 >
